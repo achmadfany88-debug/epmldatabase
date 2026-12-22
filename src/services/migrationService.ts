@@ -485,39 +485,197 @@ export const MigrationService = {
     const notes: string[] = [...dryRunReport.executionNotes];
 
     try {
-      // 1. Core Bantuan Hierarchy (Strict FK Order)
+      // 1. Core Bantuan Hierarchy (Strict FK Order + Preserve Existing DB UUIDs)
+      // Resolve existing UUIDs so ON CONFLICT (legacy_id) never mutates an existing PK referenced by child FKs.
+      const resolvedBantuanIdByLegacy = new Map<string, string>();
+      const remappedBantuanId = new Map<string, string>();
+
       if (transformed.bantuanRows.length > 0) {
+        const bantuanLegacyIds = transformed.bantuanRows.map(r => String(r.legacy_id));
+        const { data: existingBantuans, error: errFetchBantuan } = await supabase
+          .from('bantuan')
+          .select('id, legacy_id')
+          .in('legacy_id', bantuanLegacyIds);
+        if (errFetchBantuan) {
+          throw new Error(`Gagal memeriksa data bantuan eksisting: ${errFetchBantuan.message}`);
+        }
+
+        const existingBantuanByLegacy = new Map<string, string>(
+          (existingBantuans || []).map((row: { id: string; legacy_id: string }) => [row.legacy_id, row.id])
+        );
+
+        const safeBantuanRows = transformed.bantuanRows.map(row => {
+          const legacyId = String(row.legacy_id);
+          const originalId = String(row.id);
+          const canonicalId = existingBantuanByLegacy.get(legacyId) || originalId;
+          resolvedBantuanIdByLegacy.set(legacyId, canonicalId);
+          remappedBantuanId.set(originalId, canonicalId);
+          return { ...row, id: canonicalId };
+        });
+
         const { error: errBantuan } = await supabase
           .from('bantuan')
-          .upsert(transformed.bantuanRows, { onConflict: 'legacy_id' });
+          .upsert(safeBantuanRows, { onConflict: 'legacy_id' });
         if (errBantuan) throw new Error(`Gagal upsert tabel bantuan: ${errBantuan.message}`);
       }
 
+      const remappedItemId = new Map<string, string>();
       if (transformed.bantuanItemRows.length > 0) {
+        const itemLegacyIds = transformed.bantuanItemRows.map(r => String(r.legacy_id));
+        const canonicalBantuanIds = Array.from(new Set(resolvedBantuanIdByLegacy.values()));
+
+        const [{ data: existingByLegacy, error: errFetchItemsLegacy }, { data: existingByParent, error: errFetchItemsParent }] =
+          await Promise.all([
+            supabase.from('bantuan_items').select('id, legacy_id, bantuan_id, unit_index').in('legacy_id', itemLegacyIds),
+            canonicalBantuanIds.length > 0
+              ? supabase.from('bantuan_items').select('id, legacy_id, bantuan_id, unit_index').in('bantuan_id', canonicalBantuanIds)
+              : Promise.resolve({ data: [], error: null })
+          ]);
+        if (errFetchItemsLegacy) {
+          throw new Error(`Gagal memeriksa item barang eksisting: ${errFetchItemsLegacy.message}`);
+        }
+        if (errFetchItemsParent) {
+          throw new Error(`Gagal memeriksa relasi item barang eksisting: ${errFetchItemsParent.message}`);
+        }
+
+        const existingItemByLegacy = new Map<string, string>();
+        const existingItemByParentIdx = new Map<string, string>();
+        for (const row of [...(existingByLegacy || []), ...(existingByParent || [])] as Array<{
+          id: string;
+          legacy_id?: string | null;
+          bantuan_id: string;
+          unit_index: number;
+        }>) {
+          if (row.legacy_id) existingItemByLegacy.set(row.legacy_id, row.id);
+          existingItemByParentIdx.set(`${row.bantuan_id}::${row.unit_index}`, row.id);
+        }
+
+        const safeItemRows = transformed.bantuanItemRows.map(row => {
+          const originalId = String(row.id);
+          const legacyId = String(row.legacy_id);
+          const canonicalBantuanId = remappedBantuanId.get(String(row.bantuan_id)) || String(row.bantuan_id);
+          const parentIdxKey = `${canonicalBantuanId}::${row.unit_index}`;
+          const canonicalId =
+            existingItemByLegacy.get(legacyId) ||
+            existingItemByParentIdx.get(parentIdxKey) ||
+            originalId;
+          remappedItemId.set(originalId, canonicalId);
+          return {
+            ...row,
+            id: canonicalId,
+            bantuan_id: canonicalBantuanId
+          };
+        });
+
         const { error: errItems } = await supabase
           .from('bantuan_items')
-          .upsert(transformed.bantuanItemRows, { onConflict: 'legacy_id' });
+          .upsert(safeItemRows, { onConflict: 'id' });
         if (errItems) throw new Error(`Gagal upsert tabel bantuan_items: ${errItems.message}`);
       }
 
+      const remappedUnitId = new Map<string, string>();
       if (transformed.unitSatuanRows.length > 0) {
+        const qrCodes = transformed.unitSatuanRows.map(r => String(r.kode_qr_unit));
+        const canonicalBantuanIds = Array.from(new Set(resolvedBantuanIdByLegacy.values()));
+
+        const [{ data: existingUnitsByQr, error: errFetchUnitsQr }, { data: existingUnitsByParent, error: errFetchUnitsParent }] =
+          await Promise.all([
+            supabase
+              .from('bantuan_unit_satuan')
+              .select('id, kode_qr_unit, bantuan_id, global_unit_index')
+              .in('kode_qr_unit', qrCodes),
+            canonicalBantuanIds.length > 0
+              ? supabase
+                  .from('bantuan_unit_satuan')
+                  .select('id, kode_qr_unit, bantuan_id, global_unit_index')
+                  .in('bantuan_id', canonicalBantuanIds)
+              : Promise.resolve({ data: [], error: null })
+          ]);
+        if (errFetchUnitsQr) {
+          throw new Error(`Gagal memeriksa unit QR eksisting: ${errFetchUnitsQr.message}`);
+        }
+        if (errFetchUnitsParent) {
+          throw new Error(`Gagal memeriksa indeks unit QR eksisting: ${errFetchUnitsParent.message}`);
+        }
+
+        const existingUnitByQr = new Map<string, string>();
+        const existingUnitByGlobalIdx = new Map<string, string>();
+        for (const row of [...(existingUnitsByQr || []), ...(existingUnitsByParent || [])] as Array<{
+          id: string;
+          kode_qr_unit: string;
+          bantuan_id: string;
+          global_unit_index: number;
+        }>) {
+          existingUnitByQr.set(row.kode_qr_unit, row.id);
+          existingUnitByGlobalIdx.set(`${row.bantuan_id}::${row.global_unit_index}`, row.id);
+        }
+
+        const safeUnitRows = transformed.unitSatuanRows.map(row => {
+          const originalId = String(row.id);
+          const kodeQr = String(row.kode_qr_unit);
+          const canonicalBantuanId = remappedBantuanId.get(String(row.bantuan_id)) || String(row.bantuan_id);
+          const canonicalItemId = remappedItemId.get(String(row.item_id)) || String(row.item_id);
+          const globalIdxKey = `${canonicalBantuanId}::${row.global_unit_index}`;
+          const canonicalId =
+            existingUnitByQr.get(kodeQr) ||
+            existingUnitByGlobalIdx.get(globalIdxKey) ||
+            originalId;
+          remappedUnitId.set(originalId, canonicalId);
+          return {
+            ...row,
+            id: canonicalId,
+            bantuan_id: canonicalBantuanId,
+            item_id: canonicalItemId
+          };
+        });
+
         const { error: errUnits } = await supabase
           .from('bantuan_unit_satuan')
-          .upsert(transformed.unitSatuanRows, { onConflict: 'kode_qr_unit' });
+          .upsert(safeUnitRows, { onConflict: 'id' });
         if (errUnits) throw new Error(`Gagal upsert tabel bantuan_unit_satuan: ${errUnits.message}`);
       }
 
       if (transformed.qrAliasRows.length > 0) {
+        const aliasCodes = transformed.qrAliasRows.map(r => String(r.qr_code));
+        const { data: existingAliases } = await supabase
+          .from('unit_qr_aliases')
+          .select('id, qr_code')
+          .in('qr_code', aliasCodes);
+        const existingAliasByCode = new Map<string, string>(
+          (existingAliases || []).map((row: { id: string; qr_code: string }) => [row.qr_code, row.id])
+        );
+
+        const safeAliasRows = transformed.qrAliasRows.map(row => {
+          const qrCode = String(row.qr_code);
+          const canonicalId = existingAliasByCode.get(qrCode) || String(row.id);
+          return {
+            ...row,
+            id: canonicalId,
+            unit_id: remappedUnitId.get(String(row.unit_id)) || String(row.unit_id),
+            bantuan_id: remappedBantuanId.get(String(row.bantuan_id)) || String(row.bantuan_id),
+            item_id: remappedItemId.get(String(row.item_id)) || String(row.item_id)
+          };
+        });
+
         const { error: errAliases } = await supabase
           .from('unit_qr_aliases')
-          .upsert(transformed.qrAliasRows, { onConflict: 'qr_code' });
+          .upsert(safeAliasRows, { onConflict: 'qr_code' });
         if (errAliases) throw new Error(`Gagal upsert tabel unit_qr_aliases: ${errAliases.message}`);
       }
 
       // 2. Vendors
       if (sourceVendors.length > 0) {
+        const vendorLegacyIds = sourceVendors.map(v => v.id);
+        const { data: existingVendors } = await supabase
+          .from('vendors')
+          .select('id, legacy_id')
+          .in('legacy_id', vendorLegacyIds);
+        const existingVendorByLegacy = new Map<string, string>(
+          (existingVendors || []).map((row: { id: string; legacy_id: string }) => [row.legacy_id, row.id])
+        );
+
         const vendorRows = sourceVendors.map(v => ({
-          id: deterministicUuidFromLegacyKey('vendor', v.id),
+          id: existingVendorByLegacy.get(v.id) || deterministicUuidFromLegacyKey('vendor', v.id),
           legacy_id: v.id,
           nama_vendor: v.namaVendor,
           kategori_vendor: v.kategoriVendor || 'PKP',
@@ -538,14 +696,21 @@ export const MigrationService = {
 
       // 3. Jadwal Survei & Monitoring
       if (sourceJadwals.length > 0) {
-        const validBantuanLegacyIds = new Set(sourceBantuan.map(b => b.id.trim()));
+        const jadwalLegacyIds = sourceJadwals.map(j => j.id);
+        const { data: existingJadwals } = await supabase
+          .from('jadwal_survei_monitoring')
+          .select('id, legacy_id')
+          .in('legacy_id', jadwalLegacyIds);
+        const existingJadwalByLegacy = new Map<string, string>(
+          (existingJadwals || []).map((row: { id: string; legacy_id: string }) => [row.legacy_id, row.id])
+        );
+
         const jadwalRows = sourceJadwals.map(j => ({
-          id: deterministicUuidFromLegacyKey('jadwal', j.id),
+          id: existingJadwalByLegacy.get(j.id) || deterministicUuidFromLegacyKey('jadwal', j.id),
           legacy_id: j.id,
-          bantuan_id:
-            j.bantuanId && validBantuanLegacyIds.has(j.bantuanId.trim())
-              ? deterministicUuidFromLegacyKey('bantuan', j.bantuanId.trim())
-              : null,
+          bantuan_id: j.bantuanId
+            ? resolvedBantuanIdByLegacy.get(j.bantuanId.trim()) || null
+            : null,
           legacy_bantuan_id: j.bantuanId || null,
           nama_penerima: j.namaPenerima,
           kabupaten_kota: j.kabupatenKota || 'Jawa Timur',
@@ -571,8 +736,17 @@ export const MigrationService = {
 
       // 4. Artikel & Berita
       if (sourceArtikels.length > 0) {
+        const artikelLegacyIds = sourceArtikels.map(a => a.id);
+        const { data: existingArtikels } = await supabase
+          .from('artikel_berita')
+          .select('id, legacy_id')
+          .in('legacy_id', artikelLegacyIds);
+        const existingArtikelByLegacy = new Map<string, string>(
+          (existingArtikels || []).map((row: { id: string; legacy_id: string }) => [row.legacy_id, row.id])
+        );
+
         const artikelRows = sourceArtikels.map(a => ({
-          id: deterministicUuidFromLegacyKey('artikel', a.id),
+          id: existingArtikelByLegacy.get(a.id) || deterministicUuidFromLegacyKey('artikel', a.id),
           legacy_id: a.id,
           judul: a.judul,
           kategori: a.kategori || 'Pemberdayaan Masyarakat',
@@ -656,7 +830,9 @@ export const MigrationService = {
       for (const b of sourceBantuan) {
         const legacyId = (b.id || '').trim();
         if (!legacyId) continue;
-        const bantuanUuid = deterministicUuidFromLegacyKey('bantuan', legacyId);
+        const bantuanUuid =
+          resolvedBantuanIdByLegacy.get(legacyId) ||
+          deterministicUuidFromLegacyKey('bantuan', legacyId);
         const safeLegacyId = legacyId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
         for (const cat of photoCategories) {
