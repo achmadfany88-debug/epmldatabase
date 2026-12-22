@@ -17,13 +17,20 @@ export default defineConfig(({mode}) => {
     ''
   ).trim();
 
+  const define: Record<string, string> = {};
+  if (resolvedSupabaseUrl) {
+    define['import.meta.env.VITE_SUPABASE_URL'] = JSON.stringify(resolvedSupabaseUrl);
+  }
+  if (resolvedSupabasePublishableKey) {
+    define['import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY'] = JSON.stringify(resolvedSupabasePublishableKey);
+  }
+  if (resolvedSupabaseAnonKey) {
+    define['import.meta.env.VITE_SUPABASE_ANON_KEY'] = JSON.stringify(resolvedSupabaseAnonKey);
+  }
+
   return {
     plugins: [react(), tailwindcss()],
-    define: {
-      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(resolvedSupabaseUrl),
-      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(resolvedSupabasePublishableKey),
-      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(resolvedSupabaseAnonKey),
-    },
+    ...(Object.keys(define).length > 0 ? {define} : {}),
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -190,10 +190,13 @@ export class AuthService {
 
             if (profileErr || !profile || !profile.is_active) {
               await supabase.auth.signOut();
+              const rawDetail = profileErr
+                ? ` [${profileErr.code || 'ERR'}: ${profileErr.message}]`
+                : '';
               return {
                 success: false,
                 error: profileErr
-                  ? `Gagal membaca profil pengguna di user_profiles: ${formatSupabaseError(profileErr)}`
+                  ? `Gagal membaca profil pengguna di user_profiles: ${formatSupabaseError(profileErr)}${rawDetail}`
                   : 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
               };
             }
@@ -230,6 +233,12 @@ export class AuthService {
           };
         }
       }
+    } else if (cleanId.includes('@')) {
+      return {
+        success: false,
+        error:
+          'Koneksi Supabase belum aktif di sesi preview ini (variabel VITE_SUPABASE_URL / KEY belum termuat). Klik tombol Refresh pada preview (Ctrl+Shift+R) lalu coba masuk kembali.'
+      };
     }
 
     return StorageService.login(cleanId, cleanPass);
