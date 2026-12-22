@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
+import { isSupabaseConfigured } from '../../utils/supabase';
 import { UserAccount } from '../../types';
 import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, Loader2 } from 'lucide-react';
 
@@ -125,19 +126,28 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <form onSubmit={handleCredentialsSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Username Akun
+                {isSupabaseConfigured() ? 'Email Akun Supabase' : 'Username Akun'}
               </label>
               <div className="relative">
                 <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
-                  type="text"
+                  type={isSupabaseConfigured() ? 'email' : 'text'}
                   required
                   value={username}
                   onChange={e => setUsername(e.target.value)}
-                  placeholder="Masukkan Username"
+                  placeholder={
+                    isSupabaseConfigured()
+                      ? 'contoh: nama@gmail.com'
+                      : 'Masukkan Username'
+                  }
                   className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-800"
                 />
               </div>
+              {isSupabaseConfigured() && (
+                <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                  Masuk dengan Email terdaftar di Supabase Auth agar data tersimpan ke server &amp; tampil di semua browser/perangkat.
+                </p>
+              )}
             </div>
 
             <div>

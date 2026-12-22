@@ -145,93 +145,113 @@ export class AuthService {
     }
 
     if (isSupabaseConfigured()) {
-      try {
-        // Direct email authentication via Supabase Auth (RLS-safe: never queries user_profiles as anon)
-        if (cleanId.includes('@')) {
-          const { data, error } = await supabase.auth.signInWithPassword({
-            email: cleanId.toLowerCase(),
-            password
-          });
+      // Resolve plain username to registered email if known locally, otherwise require Email for Supabase Auth
+      let targetEmail = cleanId.includes('@') ? cleanId.toLowerCase() : '';
+      if (!targetEmail) {
+        const localUsers = StorageService.getUsers();
+        const matchedLocal = localUsers.find(
+          u => u.username.toLowerCase() === cleanId.toLowerCase() && u.email?.includes('@')
+        );
+        if (matchedLocal?.email) {
+          targetEmail = matchedLocal.email.toLowerCase();
+        }
+      }
 
-          if (error) {
-            const msg = error.message || '';
-            if (/email not confirmed/i.test(msg)) {
-              return {
-                success: false,
-                error:
-                  'Email belum dikonfirmasi di Supabase Auth. Buka Supabase → Authentication → Users, klik menu pada akun Anda lalu pilih Confirm email.'
-              };
-            }
-            if (/invalid login credentials/i.test(msg)) {
-              return {
-                success: false,
-                error:
-                  'Email atau password tidak sesuai dengan akun di Supabase Auth. Periksa kembali password Anda.'
-              };
-            }
-            if (/too many requests|rate limit/i.test(msg)) {
-              return {
-                success: false,
-                error: 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi.'
-              };
-            }
+      if (!targetEmail) {
+        return {
+          success: false,
+          error:
+            'Koneksi Supabase aktif. Silakan masuk menggunakan alamat Email akun Supabase Anda (contoh: nama@gmail.com) agar data tersimpan ke server & terlihat di semua browser/website.'
+        };
+      }
+
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: targetEmail,
+          password
+        });
+
+        if (error) {
+          const msg = error.message || '';
+          if (/email not confirmed/i.test(msg)) {
             return {
               success: false,
-              error: `Login Supabase gagal: ${formatSupabaseError(error, msg)}`
+              error:
+                'Email belum dikonfirmasi di Supabase Auth. Buka Supabase → Authentication → Users, klik menu pada akun Anda lalu pilih Confirm email.'
             };
           }
-
-          if (data.user) {
-            const { data: profile, error: profileErr } = await supabase
-              .from('user_profiles')
-              .select('id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
-              .eq('id', data.user.id)
-              .single();
-
-            if (profileErr || !profile || !profile.is_active) {
-              await supabase.auth.signOut();
-              const rawDetail = profileErr
-                ? ` [${profileErr.code || 'ERR'}: ${profileErr.message}]`
-                : '';
-              return {
-                success: false,
-                error: profileErr
-                  ? `Gagal membaca profil pengguna di user_profiles: ${formatSupabaseError(profileErr)}${rawDetail}`
-                  : 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
-              };
-            }
-
-            const profileUser: UserAccount = {
-              id: profile.legacy_id || profile.id,
-              username: profile.username,
-              namaLengkap: profile.full_name,
-              email: profile.email,
-              role: profile.role as UserRole,
-              allowedMenus: (profile.allowed_menus || []) as AdminMenuTab[],
-              isEmailVerified: Boolean(profile.is_email_verified),
-              twoFactorEnabled: false,
-              lastLogin: profile.last_login
-                ? new Date(profile.last_login).toLocaleString('id-ID') + ' WIB'
-                : undefined,
-              createdAt: profile.created_at ? profile.created_at.slice(0, 10) : ''
+          if (/invalid login credentials/i.test(msg)) {
+            return {
+              success: false,
+              error:
+                'Email atau password tidak sesuai dengan akun di Supabase Auth. Pastikan Anda masuk menggunakan Email Supabase & password yang benar.'
             };
-
-            // Non-blocking last_login timestamp update allowed by pol_user_profiles_update (id = auth.uid())
-            void supabase
-              .from('user_profiles')
-              .update({ last_login: new Date().toISOString() })
-              .eq('id', data.user.id);
-
-            return { success: true, user: profileUser };
           }
-        }
-      } catch (err) {
-        if (cleanId.includes('@')) {
+          if (/too many requests|rate limit/i.test(msg)) {
+            return {
+              success: false,
+              error: 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi.'
+            };
+          }
           return {
             success: false,
-            error: `Gagal menghubungi Supabase Auth: ${formatSupabaseError(err)}`
+            error: `Login Supabase gagal: ${formatSupabaseError(error, msg)}`
           };
         }
+
+        if (data.user) {
+          const { data: profile, error: profileErr } = await supabase
+            .from('user_profiles')
+            .select('id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
+            .eq('id', data.user.id)
+            .single();
+
+          if (profileErr || !profile || !profile.is_active) {
+            await supabase.auth.signOut();
+            const rawDetail = profileErr
+              ? ` [${profileErr.code || 'ERR'}: ${profileErr.message}]`
+              : '';
+            return {
+              success: false,
+              error: profileErr
+                ? `Gagal membaca profil pengguna di user_profiles: ${formatSupabaseError(profileErr)}${rawDetail}`
+                : 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
+            };
+          }
+
+          const profileUser: UserAccount = {
+            id: profile.legacy_id || profile.id,
+            username: profile.username,
+            namaLengkap: profile.full_name,
+            email: profile.email,
+            role: profile.role as UserRole,
+            allowedMenus: (profile.allowed_menus || []) as AdminMenuTab[],
+            isEmailVerified: Boolean(profile.is_email_verified),
+            twoFactorEnabled: false,
+            lastLogin: profile.last_login
+              ? new Date(profile.last_login).toLocaleString('id-ID') + ' WIB'
+              : undefined,
+            createdAt: profile.created_at ? profile.created_at.slice(0, 10) : ''
+          };
+
+          // Non-blocking last_login timestamp update allowed by pol_user_profiles_update (id = auth.uid())
+          void supabase
+            .from('user_profiles')
+            .update({ last_login: new Date().toISOString() })
+            .eq('id', data.user.id);
+
+          return { success: true, user: profileUser };
+        }
+
+        return {
+          success: false,
+          error: 'Sesi Supabase Auth tidak terbentuk. Silakan coba masuk kembali.'
+        };
+      } catch (err) {
+        return {
+          success: false,
+          error: `Gagal menghubungi Supabase Auth: ${formatSupabaseError(err)}`
+        };
       }
     } else if (cleanId.includes('@')) {
       return {

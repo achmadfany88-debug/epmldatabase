@@ -124,6 +124,7 @@ export default function App() {
   const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isHydratingRef = useRef<boolean>(false);
   const pendingRehydrateRef = useRef<boolean>(false);
+  const warnedLocalOnlySessionRef = useRef<boolean>(false);
 
   // Sync theme to HTML document element
   useEffect(() => {
@@ -161,13 +162,37 @@ export default function App() {
         : false;
 
       if (!hasLiveSession) {
-        // Anon/Public visitors: ONLY query RLS-public endpoints (`v_public_landing_config` & Published articles)
-        const [publicArticleRes, publicConfigRes] = await Promise.all([
-          articleRepository.listPublicPublished(),
-          configRepository.getPublicLandingConfig()
-        ]);
+        if (includeAuthenticatedTables && !warnedLocalOnlySessionRef.current) {
+          warnedLocalOnlySessionRef.current = true;
+          showPushToast(
+            'Sesi Supabase belum aktif (mode lokal). Silakan Logout lalu masuk ulang dengan Email Supabase agar input tersimpan ke server & tampil di semua browser/website.',
+            'error'
+          );
+        }
+
+        // Anon/Public visitors on any browser/website: query RLS-safe public views & tables
+        const [publicBantuanRes, publicCalendarRes, publicArticleRes, publicConfigRes] =
+          await Promise.all([
+            bantuanRepository.listPublic(500),
+            calendarRepository.listPublicSchedules(),
+            articleRepository.listPublicPublished(),
+            configRepository.getPublicLandingConfig()
+          ]);
 
         const cachePatch: Parameters<typeof StorageService.syncCacheFromSupabase>[0] = {};
+        if (publicBantuanRes.source === 'supabase' && publicBantuanRes.data) {
+          const syncedPublicBantuan = publicBantuanRes.data;
+          setBantuanList(syncedPublicBantuan);
+          setSelectedDetailBantuan(prev =>
+            prev ? syncedPublicBantuan.find(b => b.id === prev.id) || null : null
+          );
+          setAnomalies(StorageService.detectAnomalies(syncedPublicBantuan));
+          cachePatch.bantuan = syncedPublicBantuan;
+        }
+        if (publicCalendarRes.source === 'supabase' && publicCalendarRes.data) {
+          setJadwalKalender(publicCalendarRes.data);
+          cachePatch.jadwalKalender = publicCalendarRes.data;
+        }
         if (publicArticleRes.source === 'supabase' && publicArticleRes.data) {
           setArtikelList(publicArticleRes.data);
           cachePatch.artikel = publicArticleRes.data;
@@ -179,8 +204,23 @@ export default function App() {
         if (Object.keys(cachePatch).length > 0) {
           StorageService.syncCacheFromSupabase(cachePatch);
         }
+        if (
+          publicBantuanRes.source === 'supabase' &&
+          publicBantuanRes.data &&
+          publicBantuanRes.data.length > 0
+        ) {
+          void StorageService.ensureAllQrCodesGenerated().then(qrHydrated => {
+            setBantuanList(qrHydrated);
+            setSelectedDetailBantuan(prev =>
+              prev ? qrHydrated.find(b => b.id === prev.id) || null : null
+            );
+          });
+        }
+        lastSyncAtRef.current = Date.now();
         return;
       }
+
+      warnedLocalOnlySessionRef.current = false;
 
       // Authenticated Supabase session: hydrate ALL operational tables governed by PostgreSQL RLS
       const [bantuanRes, vendorRes, calendarRes, articleRes, configRes, usersRes, auditRes] =
@@ -282,9 +322,6 @@ export default function App() {
         setCurrentUser(activeUser);
         void hydrateFromSupabase(true);
       } else {
-        StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
-          setBantuanList(hydratedList);
-        });
         void hydrateFromSupabase(false);
       }
     });
@@ -362,7 +399,13 @@ export default function App() {
           'system_configs',
           'map_custom_regions'
         ]
-      : ['artikel_berita', 'system_configs', 'map_custom_regions'];
+      : [
+          'bantuan',
+          'jadwal_survei_monitoring',
+          'artikel_berita',
+          'system_configs',
+          'map_custom_regions'
+        ];
 
     const unsubscribers = realtimeTables.map(table =>
       SupabaseService.subscribeToTable(table, () => {
@@ -448,9 +491,7 @@ export default function App() {
 
     if (isSupabaseConfigured()) {
       void AuthService.hasActiveSupabaseSession().then(active => {
-        if (active) {
-          void hydrateFromSupabase(true);
-        }
+        void hydrateFromSupabase(active);
       });
     } else {
       StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
@@ -464,6 +505,7 @@ export default function App() {
 
   // Login handler
   const handleLoginSuccess = (user: UserAccount) => {
+    warnedLocalOnlySessionRef.current = false;
     setCurrentUser(user);
     setCurrentView('admin');
     if (isSupabaseConfigured()) {
@@ -477,8 +519,12 @@ export default function App() {
   // Logout handler
   const handleLogout = async () => {
     await AuthService.signOut();
+    warnedLocalOnlySessionRef.current = false;
     setCurrentUser(null);
     setCurrentView('home');
+    if (isSupabaseConfigured()) {
+      void hydrateFromSupabase(false);
+    }
     showPushToast('Anda telah keluar dari sesi administrator.');
   };
 

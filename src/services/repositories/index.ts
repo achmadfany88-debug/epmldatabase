@@ -6,7 +6,7 @@
 import { supabase, isSupabaseConfigured, formatSupabaseError } from '../../utils/supabase';
 import { compressImageFile, compressDataUrl } from '../../utils/imageCompression';
 import { StorageService } from '../storageService';
-import { EPML_STORAGE_BUCKET } from '../supabaseService';
+import { EPML_STORAGE_BUCKET, SupabaseService } from '../supabaseService';
 import { deterministicUuidFromLegacyKey } from '../migrationService';
 import {
   BantuanItem,
@@ -141,6 +141,30 @@ const BANTUAN_SELECT_COLUMNS = `
   tanggal_penyaluran, tanggal_jadwal_monitoring, triwulan, tahun,
   drive_metadata, is_deleted, deleted_at, created_at, updated_at
 `;
+
+const BANTUAN_PUBLIC_SELECT_COLUMNS = `
+  id, legacy_id, nama_penerima, pic_asesmen, kategori_inisiatif, status_asesmen,
+  alamat, kabupaten_kota, latitude, longitude, kategori_lembaga,
+  kategori_bantuan, bentuk_bantuan, jenis_barang, daftar_jenis_barang,
+  spesifikasi_barang_json, detail_bantuan, qty, satuan, vendor_penyedia,
+  daftar_vendor_json, daftar_barang_vendor_json, harga_satuan, nominal_bantuan,
+  status_tahap, status_kondisi_fisik, catatan_kondisi_fisik,
+  tanggal_penyaluran, tanggal_jadwal_monitoring, triwulan, tahun,
+  drive_metadata, created_at, updated_at
+`;
+
+const NO_LIVE_SESSION_ERROR =
+  'Sesi login Supabase tidak aktif (mode lokal). Silakan Logout lalu masuk kembali menggunakan Email akun Supabase Anda agar data tersimpan di server & terlihat di semua browser/website.';
+
+async function hasLiveSupabaseWriteSession(): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false;
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    return !error && Boolean(data.session?.user?.id);
+  } catch {
+    return false;
+  }
+}
 
 function mapDbRowToBantuanItem(
   row: Record<string, any>,
@@ -461,6 +485,91 @@ export const bantuanRepository = {
     };
   },
 
+  /**
+   * Public/anon-safe read for unauthenticated visitors (Landing Page, Map, Tracking, Kalender)
+   * on any browser/device/website. Queries `v_public_bantuan` (no PII `no_hp`) first,
+   * falling back to direct `bantuan` read if an anon SELECT policy is configured.
+   */
+  async listPublic(limit: number = 500): Promise<RepositoryResult<BantuanItem[]>> {
+    const safeLimit = Math.min(1000, Math.max(1, limit));
+
+    if (isSupabaseConfigured()) {
+      const localAll = StorageService.getBantuanList();
+      const localMap = new Map(localAll.map(item => [item.id, item]));
+
+      let viewFailureMsg: string | undefined;
+      try {
+        const { data: viewData, error: viewErr } = await supabase
+          .from('v_public_bantuan')
+          .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
+          .order('tahun', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(safeLimit);
+
+        if (!viewErr && Array.isArray(viewData)) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: viewData.map((row: Record<string, any>) => {
+              const legacyKey = row.legacy_id || row.id;
+              return mapDbRowToBantuanItem(row, localMap.get(legacyKey));
+            })
+          };
+        }
+        if (viewErr) {
+          viewFailureMsg = formatSupabaseError(viewErr);
+          console.warn(
+            '[bantuanRepository.listPublic] v_public_bantuan error:',
+            viewErr.code,
+            viewErr.message
+          );
+        }
+      } catch (err) {
+        viewFailureMsg = formatSupabaseError(err);
+        console.warn('[bantuanRepository.listPublic] v_public_bantuan unavailable, trying fallback:', err);
+      }
+
+      try {
+        const { data: directData, error: directErr } = await supabase
+          .from('bantuan')
+          .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
+          .eq('is_deleted', false)
+          .is('deleted_at', null)
+          .order('tahun', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(safeLimit);
+
+        if (!directErr && Array.isArray(directData) && (!viewFailureMsg || directData.length > 0)) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: directData.map((row: Record<string, any>) => {
+              const legacyKey = row.legacy_id || row.id;
+              return mapDbRowToBantuanItem(row, localMap.get(legacyKey));
+            })
+          };
+        }
+      } catch (err) {
+        console.warn('[bantuanRepository.listPublic] Fallback to local storage:', err);
+      }
+
+      if (viewFailureMsg) {
+        return {
+          success: false,
+          source: 'local_fallback',
+          error: viewFailureMsg,
+          data: StorageService.getBantuanList().slice(0, safeLimit)
+        };
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: StorageService.getBantuanList().slice(0, safeLimit)
+    };
+  },
+
   async findByIdOrLegacyId(idOrLegacyId: string): Promise<RepositoryResult<BantuanItem | null>> {
     const cleanId = idOrLegacyId.trim();
     if (!cleanId) return { success: false, error: 'ID bantuan kosong.', source: 'local_fallback' };
@@ -507,6 +616,15 @@ export const bantuanRepository = {
     await StorageService.saveBantuan(item, actorName);
 
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: item,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const driveMetadataPayload = {
           driveYearFolderId: item.driveYearFolderId,
@@ -958,6 +1076,7 @@ export const bantuanRepository = {
             console.warn('[bantuanRepository.save] Photo storage sync warning:', mediaSyncErr);
           }
 
+          void SupabaseService.broadcastGlobalSync('bantuan');
           return { success: true, data: item, source: 'supabase' };
         }
         return {
@@ -986,6 +1105,15 @@ export const bantuanRepository = {
     StorageService.deleteBantuan(legacyId, actorName);
 
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: true,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase
           .from('bantuan')
@@ -993,6 +1121,7 @@ export const bantuanRepository = {
           .eq('legacy_id', legacyId);
 
         if (!error) {
+          void SupabaseService.broadcastGlobalSync('bantuan');
           return { success: true, data: true, source: 'supabase' };
         }
         return {
@@ -1435,6 +1564,15 @@ export const vendorRepository = {
     const saved = StorageService.saveVendor(vendor, actorName);
 
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: saved,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase.from('vendors').upsert(
           {
@@ -1452,7 +1590,10 @@ export const vendorRepository = {
           },
           { onConflict: 'legacy_id' }
         );
-        if (!error) return { success: true, data: saved, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('vendor');
+          return { success: true, data: saved, source: 'supabase' };
+        }
         return {
           success: false,
           data: saved,
@@ -1475,12 +1616,24 @@ export const vendorRepository = {
   async deleteVendor(vendorId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
     StorageService.deleteVendor(vendorId, actorName);
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: true,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase
           .from('vendors')
           .update({ is_active: false })
           .eq('legacy_id', vendorId);
-        if (!error) return { success: true, data: true, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('vendor');
+          return { success: true, data: true, source: 'supabase' };
+        }
         return {
           success: false,
           data: true,
@@ -1550,6 +1703,84 @@ export const calendarRepository = {
     return { success: true, data: localSchedules, source: 'local_fallback' };
   },
 
+  /**
+   * Public/anon-safe schedule read for Landing Page & Kalender Monitoring across all browsers/websites.
+   */
+  async listPublicSchedules(): Promise<RepositoryResult<JadwalSurveiMonitoringItem[]>> {
+    const localSchedules = StorageService.getJadwalKalender();
+    const mapRow = (row: Record<string, any>): JadwalSurveiMonitoringItem => ({
+      id: row.legacy_id || row.id,
+      bantuanId: row.legacy_bantuan_id || undefined,
+      namaPenerima: row.nama_penerima,
+      kabupatenKota: row.kabupaten_kota || 'Jawa Timur',
+      alamat: row.alamat || undefined,
+      jenisKegiatan: row.jenis_kegiatan || 'Monitoring Lapangan',
+      kategoriInisiatif: row.kategori_inisiatif || 'BI Driven',
+      kategoriBantuan: row.kategori_bantuan || undefined,
+      tanggal: row.tanggal,
+      waktuMulai: row.waktu_mulai || '09:00',
+      waktuSelesai: row.waktu_selesai || '12:00',
+      picPelaksana: row.pic_pelaksana || '',
+      timPendamping: row.tim_pendamping || undefined,
+      statusJadwal: row.status_jadwal || 'Terjadwal',
+      catatanAgenda: row.catatan_agenda || '',
+      hasilTemuan: row.hasil_temuan || undefined,
+      tampilkanDiDashboardAtas: row.tampilkan_di_dashboard_atas !== false,
+      createdAt: row.created_at || new Date().toISOString(),
+      updatedAt: row.updated_at || new Date().toISOString()
+    });
+
+    if (isSupabaseConfigured()) {
+      const cols =
+        'id, legacy_id, legacy_bantuan_id, nama_penerima, kabupaten_kota, alamat, jenis_kegiatan, kategori_inisiatif, kategori_bantuan, tanggal, waktu_mulai, waktu_selesai, pic_pelaksana, tim_pendamping, status_jadwal, catatan_agenda, hasil_temuan, tampilkan_di_dashboard_atas, created_at, updated_at';
+      let viewFailureMsg: string | undefined;
+      try {
+        const { data: viewData, error: viewErr } = await supabase
+          .from('v_public_jadwal_monitoring')
+          .select(cols)
+          .order('tanggal', { ascending: true });
+
+        if (!viewErr && Array.isArray(viewData)) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: viewData.map(mapRow)
+          };
+        }
+        if (viewErr) {
+          viewFailureMsg = formatSupabaseError(viewErr);
+          console.warn(
+            '[calendarRepository.listPublicSchedules] v_public_jadwal_monitoring error:',
+            viewErr.code,
+            viewErr.message
+          );
+        }
+      } catch (err) {
+        viewFailureMsg = formatSupabaseError(err);
+        console.warn('[calendarRepository.listPublicSchedules] v_public_jadwal_monitoring unavailable:', err);
+      }
+
+      try {
+        const { data, error } = await supabase
+          .from('jadwal_survei_monitoring')
+          .select(cols)
+          .order('tanggal', { ascending: true });
+
+        if (!error && Array.isArray(data) && (!viewFailureMsg || data.length > 0)) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map(mapRow)
+          };
+        }
+      } catch (err) {
+        console.warn('[calendarRepository.listPublicSchedules] Fallback to local:', err);
+      }
+    }
+
+    return { success: true, data: localSchedules, source: 'local_fallback' };
+  },
+
   async saveSchedule(
     item: JadwalSurveiMonitoringItem,
     actorName: string = 'Admin',
@@ -1557,6 +1788,15 @@ export const calendarRepository = {
   ): Promise<RepositoryResult<JadwalSurveiMonitoringItem>> {
     const saved = StorageService.saveJadwalKalender(item, actorName);
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: saved,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { data: existingSchedule } = await supabase
           .from('jadwal_survei_monitoring')
@@ -1599,7 +1839,10 @@ export const calendarRepository = {
             .from('jadwal_survei_monitoring')
             .update(updatePayload)
             .eq('id', existingSchedule.id);
-          if (!error) return { success: true, data: saved, source: 'supabase' };
+          if (!error) {
+            void SupabaseService.broadcastGlobalSync('jadwal');
+            return { success: true, data: saved, source: 'supabase' };
+          }
           return {
             success: false,
             data: saved,
@@ -1638,7 +1881,10 @@ export const calendarRepository = {
           hasil_temuan: saved.hasilTemuan || null,
           tampilkan_di_dashboard_atas: saved.tampilkanDiDashboardAtas !== false
         });
-        if (!error) return { success: true, data: saved, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('jadwal');
+          return { success: true, data: saved, source: 'supabase' };
+        }
         return {
           success: false,
           data: saved,
@@ -1664,6 +1910,15 @@ export const calendarRepository = {
     StorageService.deleteJadwalKalender(scheduleId, actorName);
 
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: true,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const isUuid =
           /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
@@ -1675,6 +1930,7 @@ export const calendarRepository = {
           : await query.eq('legacy_id', scheduleId);
 
         if (!error) {
+          void SupabaseService.broadcastGlobalSync('jadwal');
           return { success: true, data: true, source: 'supabase' };
         }
         return {
@@ -1961,6 +2217,15 @@ export const articleRepository = {
   async saveArticle(item: ArtikelItem, actorName: string = 'Admin'): Promise<RepositoryResult<ArtikelItem>> {
     const saved = StorageService.saveArtikel(item, actorName);
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: saved,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase.from('artikel_berita').upsert(
           {
@@ -1978,7 +2243,10 @@ export const articleRepository = {
           },
           { onConflict: 'legacy_id' }
         );
-        if (!error) return { success: true, data: saved, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('artikel');
+          return { success: true, data: saved, source: 'supabase' };
+        }
         return {
           success: false,
           data: saved,
@@ -2000,12 +2268,24 @@ export const articleRepository = {
   async deleteArticle(articleId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
     StorageService.deleteArtikel(articleId, actorName);
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: true,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase
           .from('artikel_berita')
           .delete()
           .eq('legacy_id', articleId);
-        if (!error) return { success: true, data: true, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('artikel');
+          return { success: true, data: true, source: 'supabase' };
+        }
         return {
           success: false,
           data: true,
@@ -2034,38 +2314,60 @@ export const configRepository = {
     const localConfig = StorageService.getLandingConfig();
     if (isSupabaseConfigured()) {
       try {
-        const { data, error } = await supabase
+        const baseCols =
+          'id, hero_title, hero_subtitle, hero_media_mode, hero_slideshow_images, hero_video_url, navy_overlay_opacity, contact_email, contact_phone, office_address, google_maps_embed_url, tampilkan_kalender_di_dashboard_atas';
+        const extendedCols = `${baseCols}, total_pagu_tahunan, drive_config_json`;
+
+        let { data, error } = await supabase
           .from('v_public_landing_config')
-          .select(
-            'id, hero_title, hero_subtitle, hero_media_mode, hero_slideshow_images, hero_video_url, navy_overlay_opacity, contact_email, contact_phone, office_address, google_maps_embed_url, tampilkan_kalender_di_dashboard_atas'
-          )
+          .select(extendedCols)
           .maybeSingle();
 
+        // Backwards-compatible fallback if v_public_landing_config hasn't been extended with pagu columns yet
+        if (error) {
+          const fallbackRes = await supabase
+            .from('v_public_landing_config')
+            .select(baseCols)
+            .maybeSingle();
+          data = fallbackRes.data as typeof data;
+          error = fallbackRes.error;
+        }
+
         if (!error && data) {
+          const row = data as Record<string, any>;
+          const driveCfg = (row.drive_config_json && typeof row.drive_config_json === 'object'
+            ? row.drive_config_json
+            : {}) as Record<string, any>;
           return {
             success: true,
             source: 'supabase',
             data: {
-              heroTitle: data.hero_title || localConfig.heroTitle,
-              heroSubtitle: data.hero_subtitle || localConfig.heroSubtitle,
-              heroMediaMode: (data.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
+              heroTitle: row.hero_title || localConfig.heroTitle,
+              heroSubtitle: row.hero_subtitle || localConfig.heroSubtitle,
+              heroMediaMode: (row.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
               heroSlideshowImages:
-                Array.isArray(data.hero_slideshow_images) && data.hero_slideshow_images.length > 0
-                  ? data.hero_slideshow_images
+                Array.isArray(row.hero_slideshow_images) && row.hero_slideshow_images.length > 0
+                  ? row.hero_slideshow_images
                   : localConfig.heroSlideshowImages,
-              heroVideoUrl: data.hero_video_url || localConfig.heroVideoUrl,
+              heroVideoUrl: row.hero_video_url || localConfig.heroVideoUrl,
               navyOverlayOpacity:
-                typeof data.navy_overlay_opacity === 'number'
-                  ? data.navy_overlay_opacity
+                typeof row.navy_overlay_opacity === 'number'
+                  ? row.navy_overlay_opacity
                   : localConfig.navyOverlayOpacity,
-              contactEmail: data.contact_email || localConfig.contactEmail,
-              contactPhone: data.contact_phone || localConfig.contactPhone,
-              officeAddress: data.office_address || localConfig.officeAddress,
-              googleMapsEmbedUrl: data.google_maps_embed_url || localConfig.googleMapsEmbedUrl,
+              totalPaguTahunan:
+                Number(row.total_pagu_tahunan) > 0
+                  ? Number(row.total_pagu_tahunan)
+                  : localConfig.totalPaguTahunan,
+              contactEmail: row.contact_email || localConfig.contactEmail,
+              contactPhone: row.contact_phone || localConfig.contactPhone,
+              officeAddress: row.office_address || localConfig.officeAddress,
+              googleMapsEmbedUrl: row.google_maps_embed_url || localConfig.googleMapsEmbedUrl,
               tampilkanKalenderDiDashboardAtas:
-                typeof data.tampilkan_kalender_di_dashboard_atas === 'boolean'
-                  ? data.tampilkan_kalender_di_dashboard_atas
-                  : localConfig.tampilkanKalenderDiDashboardAtas
+                typeof row.tampilkan_kalender_di_dashboard_atas === 'boolean'
+                  ? row.tampilkan_kalender_di_dashboard_atas
+                  : localConfig.tampilkanKalenderDiDashboardAtas,
+              paguPerPilar: driveCfg.paguPerPilar || localConfig.paguPerPilar,
+              paguPerKategori: driveCfg.paguPerKategori || localConfig.paguPerKategori
             }
           };
         }
@@ -2165,6 +2467,15 @@ export const configRepository = {
   ): Promise<RepositoryResult<LandingPageConfig>> {
     StorageService.saveLandingConfig(config, actorName);
     if (isSupabaseConfigured()) {
+      const hasSession = await hasLiveSupabaseWriteSession();
+      if (!hasSession) {
+        return {
+          success: false,
+          data: config,
+          error: NO_LIVE_SESSION_ERROR,
+          source: 'local_fallback'
+        };
+      }
       try {
         const { error } = await supabase.from('system_configs').upsert(
           {
@@ -2198,7 +2509,10 @@ export const configRepository = {
           },
           { onConflict: 'id' }
         );
-        if (!error) return { success: true, data: config, source: 'supabase' };
+        if (!error) {
+          void SupabaseService.broadcastGlobalSync('config');
+          return { success: true, data: config, source: 'supabase' };
+        }
         return {
           success: false,
           data: config,

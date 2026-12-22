@@ -209,10 +209,15 @@ export class SupabaseService {
       }
 
       const authUser = sessionData.session?.user || null;
-      const [storageHealth, realtimeHealth] = await Promise.all([
+      const [storageHealth, realtimeHealth, publicViewProbe] = await Promise.all([
         this.checkStorageBucketHealth(EPML_STORAGE_BUCKET),
-        this.checkRealtimeHealth()
+        this.checkRealtimeHealth(),
+        supabase.from('v_public_bantuan').select('id', { count: 'exact', head: true })
       ]);
+
+      const publicViewNote = publicViewProbe.error
+        ? ` • Tampilan Publik (v_public_bantuan): Belum aktif (${publicViewProbe.error.message}).`
+        : ` • Tampilan Publik (v_public_bantuan): Aktif (${publicViewProbe.count ?? 0} data bantuan terbaca lintas website/browser).`;
 
       return {
         isConfigured: true,
@@ -222,7 +227,7 @@ export class SupabaseService {
         storageBucketReady: storageHealth.ready,
         storageMessage: storageHealth.message,
         realtimeReady: realtimeHealth.ready,
-        realtimeMessage: realtimeHealth.message,
+        realtimeMessage: `${realtimeHealth.message}${publicViewNote}`,
         message: authUser
           ? `Terhubung ke Supabase sebagai ${authUser.email || authUser.id}. Siap sinkronisasi & migrasi data.`
           : 'Endpoint Supabase terjangkau, namun sesi Supabase Auth belum aktif (login dengan akun Supabase untuk akses tulis/migrasi sesuai RLS).',
