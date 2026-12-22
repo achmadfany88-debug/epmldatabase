@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { supabase, isSupabaseConfigured, formatSupabaseError } from '../utils/supabase';
 import { StorageService } from './storageService';
 import { AdminMenuTab, UserAccount, UserRole } from '../types';
 
@@ -137,7 +137,7 @@ export class AuthService {
     const cleanId = identifier.trim();
     const cleanPass = password.trim();
 
-    if (!cleanId || !cleanPass) {
+    if (!cleanId || !password) {
       return {
         success: false,
         error: 'Username/Email dan Password wajib diisi.'
@@ -150,18 +150,69 @@ export class AuthService {
         if (cleanId.includes('@')) {
           const { data, error } = await supabase.auth.signInWithPassword({
             email: cleanId.toLowerCase(),
-            password: cleanPass
+            password
           });
 
-          if (!error && data.user) {
-            const profileUser = await this.getCurrentUser();
-            if (!profileUser) {
+          if (error) {
+            const msg = error.message || '';
+            if (/email not confirmed/i.test(msg)) {
+              return {
+                success: false,
+                error:
+                  'Email belum dikonfirmasi di Supabase Auth. Buka Supabase → Authentication → Users, klik menu pada akun Anda lalu pilih Confirm email.'
+              };
+            }
+            if (/invalid login credentials/i.test(msg)) {
+              return {
+                success: false,
+                error:
+                  'Email atau password tidak sesuai dengan akun di Supabase Auth. Periksa kembali password Anda.'
+              };
+            }
+            if (/too many requests|rate limit/i.test(msg)) {
+              return {
+                success: false,
+                error: 'Terlalu banyak percobaan login. Tunggu sebentar lalu coba lagi.'
+              };
+            }
+            return {
+              success: false,
+              error: `Login Supabase gagal: ${formatSupabaseError(error, msg)}`
+            };
+          }
+
+          if (data.user) {
+            const { data: profile, error: profileErr } = await supabase
+              .from('user_profiles')
+              .select('id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
+              .eq('id', data.user.id)
+              .single();
+
+            if (profileErr || !profile || !profile.is_active) {
               await supabase.auth.signOut();
               return {
                 success: false,
-                error: 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
+                error: profileErr
+                  ? `Gagal membaca profil pengguna di user_profiles: ${formatSupabaseError(profileErr)}`
+                  : 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
               };
             }
+
+            const profileUser: UserAccount = {
+              id: profile.legacy_id || profile.id,
+              username: profile.username,
+              namaLengkap: profile.full_name,
+              email: profile.email,
+              role: profile.role as UserRole,
+              allowedMenus: (profile.allowed_menus || []) as AdminMenuTab[],
+              isEmailVerified: Boolean(profile.is_email_verified),
+              twoFactorEnabled: false,
+              lastLogin: profile.last_login
+                ? new Date(profile.last_login).toLocaleString('id-ID') + ' WIB'
+                : undefined,
+              createdAt: profile.created_at ? profile.created_at.slice(0, 10) : ''
+            };
+
             // Non-blocking last_login timestamp update allowed by pol_user_profiles_update (id = auth.uid())
             void supabase
               .from('user_profiles')
@@ -171,8 +222,13 @@ export class AuthService {
             return { success: true, user: profileUser };
           }
         }
-      } catch {
-        // Fallback to local session verification if Supabase tables are not yet provisioned
+      } catch (err) {
+        if (cleanId.includes('@')) {
+          return {
+            success: false,
+            error: `Gagal menghubungi Supabase Auth: ${formatSupabaseError(err)}`
+          };
+        }
       }
     }
 
