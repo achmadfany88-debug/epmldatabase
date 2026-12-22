@@ -20,7 +20,8 @@ import {
   calendarRepository,
   articleRepository,
   configRepository,
-  qrRepository
+  qrRepository,
+  userRepository
 } from '../../services/repositories';
 import {
   DRIVE_VIDEO_FOLDER_URL,
@@ -302,6 +303,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [migrationDryRun, setMigrationDryRun] = useState<MigrationDryRunReport | null>(null);
   const [isRunningMigration, setIsRunningMigration] = useState(false);
   const [migrationResult, setMigrationResult] = useState<MigrationDryRunReport | null>(null);
+  const [supabaseSyncError, setSupabaseSyncError] = useState<string>('');
+
+  const notifySupabaseSyncResult = (res: { success: boolean; error?: string }) => {
+    if (!res.success && res.error) {
+      setSupabaseSyncError(res.error);
+      setTimeout(() => {
+        setSupabaseSyncError(prev => (prev === res.error ? '' : prev));
+      }, 6500);
+    }
+  };
 
   const handleCheckSupabaseHealth = async () => {
     setIsCheckingSupabase(true);
@@ -360,7 +371,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveVendor = (vendor: VendorItem) => {
     if (isReadOnlyRole) return;
-    void vendorRepository.saveVendor(vendor, currentUser.namaLengkap);
+    void vendorRepository.saveVendor(vendor, currentUser.namaLengkap).then(notifySupabaseSyncResult);
     const updated = StorageService.getVendors();
     setVendors(updated);
     if (onUpdateVendorList) {
@@ -371,7 +382,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteVendor = (vendorId: string) => {
     if (isReadOnlyRole) return;
-    void vendorRepository.deleteVendor(vendorId, currentUser.namaLengkap);
+    void vendorRepository.deleteVendor(vendorId, currentUser.namaLengkap).then(notifySupabaseSyncResult);
     const updated = StorageService.getVendors();
     setVendors(updated);
     if (onUpdateVendorList) {
@@ -391,7 +402,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveArtikel = (item: ArtikelItem) => {
     if (isReadOnlyRole) return;
-    void articleRepository.saveArticle(item, currentUser.namaLengkap);
+    void articleRepository.saveArticle(item, currentUser.namaLengkap).then(notifySupabaseSyncResult);
     const updated = StorageService.getArtikelList();
     setArtikels(updated);
     if (onUpdateArtikelList) {
@@ -402,7 +413,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteArtikel = (id: string) => {
     if (isReadOnlyRole) return;
-    void articleRepository.deleteArticle(id, currentUser.namaLengkap);
+    void articleRepository.deleteArticle(id, currentUser.namaLengkap).then(notifySupabaseSyncResult);
     const updated = StorageService.getArtikelList();
     setArtikels(updated);
     if (onUpdateArtikelList) {
@@ -424,7 +435,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleSaveJadwal = (item: JadwalSurveiMonitoringItem) => {
     if (isReadOnlyRole) return;
-    void calendarRepository.saveSchedule(item, currentUser.namaLengkap);
+    void calendarRepository
+      .saveSchedule(item, currentUser.namaLengkap, currentUser.role)
+      .then(notifySupabaseSyncResult);
     const updated = StorageService.getJadwalKalender();
     setJadwals(updated);
     if (onUpdateJadwalKalender) {
@@ -436,7 +449,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteJadwal = (id: string) => {
     if (isReadOnlyRole) return;
-    void calendarRepository.deleteScheduleById(id, currentUser.namaLengkap);
+    void calendarRepository
+      .deleteScheduleById(id, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
     const updated = StorageService.getJadwalKalender();
     setJadwals(updated);
     if (onUpdateJadwalKalender) {
@@ -453,7 +468,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       tampilkanKalenderDiDashboardAtas: show
     };
     setLocalConfig(updatedConfig);
-    void configRepository.saveSystemConfig(updatedConfig, currentUser.namaLengkap);
+    void configRepository
+      .saveSystemConfig(updatedConfig, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
     onUpdateLandingConfig(updatedConfig);
     onRefreshData();
   };
@@ -464,7 +481,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ...item,
       kategoriInisiatif: newInisiatif
     };
-    void bantuanRepository.save(updatedItem, currentUser.namaLengkap);
+    void bantuanRepository
+      .save(updatedItem, currentUser.namaLengkap, currentUser.role)
+      .then(notifySupabaseSyncResult);
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
   };
@@ -542,9 +561,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [annualPagu, setAnnualPagu] = useState<number>(() => StorageService.getAnnualPagu());
   const [isEditPaguModalOpen, setIsEditPaguModalOpen] = useState(false);
 
-  const handleSaveAnnualPagu = (newPagu: number, catatan?: string) => {
+  const handleSaveAnnualPagu = (newPagu: number, _catatan?: string) => {
+    if (isReadOnlyRole) return;
     StorageService.saveAnnualPagu(newPagu, currentUser.namaLengkap);
     setAnnualPagu(newPagu);
+    const updatedLanding: LandingPageConfig = {
+      ...StorageService.getLandingConfig(),
+      ...landingConfig,
+      totalPaguTahunan: newPagu
+    };
+    setLocalConfig(updatedLanding);
+    void configRepository
+      .saveSystemConfig(updatedLanding, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
+    onUpdateLandingConfig(updatedLanding);
     onRefreshData();
   };
 
@@ -669,7 +699,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         driveVideoYearFolderUrl: entry.videoYearFolderUrl
       };
       setLocalConfig(updatedLanding);
-      StorageService.saveLandingConfig(updatedLanding, currentUser.namaLengkap);
+      void configRepository
+        .saveSystemConfig(updatedLanding, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult);
       onUpdateLandingConfig(updatedLanding);
 
       StorageService.logAudit({
@@ -871,7 +903,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveLandingConfig = (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnlyRole) return;
-    void configRepository.saveSystemConfig(localConfig, currentUser.namaLengkap);
+    void configRepository
+      .saveSystemConfig(localConfig, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
     onUpdateLandingConfig(localConfig);
     setConfigSavedToast(true);
     setTimeout(() => setConfigSavedToast(false), 3000);
@@ -968,7 +1002,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       createdAt: existingUser ? existingUser.createdAt : new Date().toISOString().slice(0, 10)
     };
 
-    StorageService.saveUser(savedUser, currentUser.namaLengkap);
+    void userRepository
+      .saveUserProfile(savedUser, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
     onUpdateUserAccounts(StorageService.getUsers());
     setShowAddUserModal(false);
     setEditingUserId(null);
@@ -976,7 +1012,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Toggle Email Verification
   const handleToggleVerification = (userId: string) => {
-    StorageService.toggleEmailVerification(userId, currentUser.namaLengkap);
+    if (!isSuperAdmin) return;
+    void userRepository
+      .toggleUserActive(userId, currentUser.namaLengkap)
+      .then(notifySupabaseSyncResult);
     onUpdateUserAccounts(StorageService.getUsers());
   };
 
@@ -998,13 +1037,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!deleteConfirmState || isReadOnlyRole) return;
 
     if (deleteConfirmState.type === 'BANTUAN') {
-      void bantuanRepository.softDelete(deleteConfirmState.id, currentUser.namaLengkap);
+      void bantuanRepository
+        .softDelete(deleteConfirmState.id, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult);
       const updatedBantuan = StorageService.getBantuanList();
       onUpdateBantuanList(updatedBantuan);
       setSelectedQrIds(prev => prev.filter(id => id !== deleteConfirmState.id));
       onRefreshData();
     } else if (deleteConfirmState.type === 'USER') {
-      StorageService.deleteUser(deleteConfirmState.id, currentUser.namaLengkap);
+      void userRepository
+        .deleteUser(deleteConfirmState.id, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult);
       const updatedUsers = StorageService.getUsers();
       onUpdateUserAccounts(updatedUsers);
       onRefreshData();
@@ -1068,7 +1111,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         driveLastBackupAt: uploaded.syncedAt
       };
       setLocalConfig(updatedConfig);
-      StorageService.saveLandingConfig(updatedConfig, currentUser.namaLengkap);
+      void configRepository
+        .saveSystemConfig(updatedConfig, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult);
       onUpdateLandingConfig(updatedConfig);
 
       setGdriveBackupFileUrl(uploaded.webViewLink);
@@ -1098,6 +1143,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 transition-colors flex flex-col">
+      {supabaseSyncError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 max-w-md bg-red-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl border border-red-700 flex items-start gap-2.5 animate-in slide-in-from-bottom-4 duration-200"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <p className="flex-1 leading-snug">{supabaseSyncError}</p>
+          <button
+            type="button"
+            onClick={() => setSupabaseSyncError('')}
+            className="text-red-200 hover:text-white cursor-pointer"
+            aria-label="Tutup peringatan"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
       {/* Top Admin Workspace Header */}
       <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0">
         <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">

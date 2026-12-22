@@ -14,7 +14,8 @@ import {
   articleRepository,
   configRepository,
   auditRepository,
-  qrRepository
+  qrRepository,
+  userRepository
 } from './services/repositories';
 import { syncRecipientPhotosToGoogleDrive } from './services/googleDriveService';
 import { 
@@ -111,8 +112,12 @@ export default function App() {
   const [isAnomalyModalOpen, setIsAnomalyModalOpen] = useState(false);
   const [activeSection, setActiveSection] = useState('hero');
 
-  // Real-time Push Notification Toast
-  const [toastNotification, setToastNotification] = useState<string | null>(null);
+  // Real-time Push Notification Toast & Supabase Hydration Loading State
+  const [toastNotification, setToastNotification] = useState<{
+    message: string;
+    variant: 'info' | 'error';
+  } | null>(null);
+  const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
 
   // Sync theme to HTML document element
   useEffect(() => {
@@ -125,49 +130,87 @@ export default function App() {
     }
   }, [darkMode]);
 
-  // Non-destructive read hydration from Supabase when configured (never overwrites/clears localStorage)
+  const showPushToast = (message: string, variant: 'info' | 'error' = 'info') => {
+    setToastNotification({ message, variant });
+    setTimeout(() => {
+      setToastNotification(prev => (prev?.message === message ? null : prev));
+    }, 5000);
+  };
+
+  // Non-destructive, RLS-compliant read hydration from Supabase (never overwrites/clears localStorage)
   const hydrateFromSupabase = async (includeAuthenticatedTables = false) => {
     if (!isSupabaseConfigured()) return;
+    setIsSyncingSupabase(true);
+    try {
+      const hasLiveSession = includeAuthenticatedTables
+        ? await AuthService.hasActiveSupabaseSession()
+        : false;
 
-    const [bantuanRes, vendorRes, calendarRes, articleRes, configRes] = await Promise.all([
-      bantuanRepository.list({ page: 1, pageSize: 200 }),
-      vendorRepository.listVendors(),
-      calendarRepository.listSchedules(),
-      articleRepository.listPublicPublished(),
-      includeAuthenticatedTables
-        ? configRepository.getFullSystemConfig()
-        : configRepository.getPublicLandingConfig()
-    ]);
+      if (!hasLiveSession) {
+        // Anon/Public visitors: ONLY query RLS-public endpoints (`v_public_landing_config` & Published articles)
+        const [publicArticleRes, publicConfigRes] = await Promise.all([
+          articleRepository.listPublicPublished(),
+          configRepository.getPublicLandingConfig()
+        ]);
 
-    if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
-      setBantuanList(bantuanRes.data.items);
-    }
-    if (vendorRes.source === 'supabase' && vendorRes.data && vendorRes.data.length > 0) {
-      setVendorList(vendorRes.data);
-    }
-    if (calendarRes.source === 'supabase' && calendarRes.data && calendarRes.data.length > 0) {
-      setJadwalKalender(calendarRes.data);
-    }
-    if (articleRes.source === 'supabase' && articleRes.data && articleRes.data.length > 0) {
-      setArtikelList(articleRes.data);
-    }
-    if (configRes.source === 'supabase' && configRes.data) {
-      setLandingConfig(prev => ({ ...prev, ...configRes.data }));
-    }
+        if (
+          publicArticleRes.source === 'supabase' &&
+          publicArticleRes.data &&
+          publicArticleRes.data.length > 0
+        ) {
+          setArtikelList(publicArticleRes.data);
+        }
+        if (publicConfigRes.source === 'supabase' && publicConfigRes.data) {
+          setLandingConfig(prev => ({ ...prev, ...publicConfigRes.data }));
+        }
+        return;
+      }
 
-    if (includeAuthenticatedTables) {
-      const auditRes = await auditRepository.listSystemAuditLogs(150);
+      // Authenticated Supabase session: hydrate operational tables governed by PostgreSQL RLS
+      const [bantuanRes, vendorRes, calendarRes, articleRes, configRes, usersRes, auditRes] =
+        await Promise.all([
+          bantuanRepository.list({ page: 1, pageSize: 200 }),
+          vendorRepository.listVendors(),
+          calendarRepository.listSchedules(),
+          articleRepository.listAllArticles(),
+          configRepository.getFullSystemConfig(),
+          userRepository.listUsers(),
+          auditRepository.listSystemAuditLogs(150)
+        ]);
+
+      if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
+        setBantuanList(bantuanRes.data.items);
+      }
+      if (vendorRes.source === 'supabase' && vendorRes.data && vendorRes.data.length > 0) {
+        setVendorList(vendorRes.data);
+      }
+      if (calendarRes.source === 'supabase' && calendarRes.data && calendarRes.data.length > 0) {
+        setJadwalKalender(calendarRes.data);
+      }
+      if (articleRes.source === 'supabase' && articleRes.data && articleRes.data.length > 0) {
+        setArtikelList(articleRes.data);
+      }
+      if (configRes.source === 'supabase' && configRes.data) {
+        setLandingConfig(prev => ({ ...prev, ...configRes.data }));
+      }
+      if (usersRes.source === 'supabase' && usersRes.data && usersRes.data.length > 0) {
+        setUserAccounts(usersRes.data);
+      }
       if (auditRes.source === 'supabase' && auditRes.data && auditRes.data.length > 0) {
         setAuditLogs(auditRes.data);
       }
-    }
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
-      void qrRepository.flushOfflineQueue();
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        void qrRepository.flushOfflineQueue();
+      }
+    } catch (err) {
+      console.warn('[App.hydrateFromSupabase] Gagal memuat sebagian data dari Supabase:', err);
+    } finally {
+      setIsSyncingSupabase(false);
     }
   };
 
-  // Auto-generate QR codes for all initial/existing items & hydrate uploaded hero video on load
+  // Auto-generate QR codes for all initial/existing items, hydrate hero video, & subscribe to Supabase Auth
   useEffect(() => {
     StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
       setBantuanList(hydratedList);
@@ -178,23 +221,36 @@ export default function App() {
       }
     });
 
-    if (isSupabaseConfigured()) {
-      void AuthService.getCurrentUser().then(activeUser => {
-        if (activeUser) setCurrentUser(activeUser);
-        void hydrateFromSupabase(Boolean(activeUser));
-      });
-    }
+    if (!isSupabaseConfigured()) return;
+
+    void AuthService.getCurrentUser().then(activeUser => {
+      if (activeUser) setCurrentUser(activeUser);
+      void hydrateFromSupabase(Boolean(activeUser));
+    });
+
+    const unsubscribeAuth = AuthService.onAuthStateChange((event, profileUser) => {
+      if (event === 'SIGNED_OUT') {
+        const localFallback = StorageService.getSessionUser();
+        if (!localFallback) {
+          setCurrentUser(null);
+        }
+        return;
+      }
+      if (profileUser) {
+        setCurrentUser(profileUser);
+        if (event === 'SIGNED_IN') {
+          void hydrateFromSupabase(true);
+        }
+      }
+    });
+
+    return () => {
+      unsubscribeAuth();
+    };
   }, []);
 
   const toggleDarkMode = () => {
     setDarkMode(prev => !prev);
-  };
-
-  const showPushToast = (message: string) => {
-    setToastNotification(message);
-    setTimeout(() => {
-      setToastNotification(null);
-    }, 4500);
   };
 
   const handleRefreshData = () => {
@@ -250,8 +306,16 @@ export default function App() {
   // Save Bantuan item
   const handleSaveBantuan = async (item: BantuanItem) => {
     const isNew = !bantuanList.some(b => b.id === item.id);
-    await bantuanRepository.save(item, currentUser?.namaLengkap || 'Admin');
+    const saveRes = await bantuanRepository.save(
+      item,
+      currentUser?.namaLengkap || 'Admin',
+      currentUser?.role
+    );
     handleRefreshData();
+    if (!saveRes.success && saveRes.error) {
+      showPushToast(`Tersimpan lokal, namun sinkronisasi Supabase tertunda: ${saveRes.error}`, 'error');
+      return;
+    }
     showPushToast(
       isNew
         ? `Entri baru bantuan ${item.id} berhasil ditambahkan!`
@@ -285,7 +349,7 @@ export default function App() {
         syncRecipientPhotosToGoogleDrive(updated, undefined, false)
           .then(async (driveRes) => {
             if (driveRes.synced) {
-              await StorageService.saveBantuan(
+              await bantuanRepository.save(
                 {
                   ...updated,
                   driveYearFolderId: driveRes.yearFolderId,
@@ -296,7 +360,8 @@ export default function App() {
                   driveUploadedPhotoMap: driveRes.uploadedPhotoMap,
                   driveLastSyncedAt: new Date().toLocaleString('id-ID'),
                 },
-                actorOverride || currentUser?.namaLengkap || 'PIC Lapangan'
+                actorOverride || currentUser?.namaLengkap || 'PIC Lapangan',
+                currentUser?.role
               );
               handleRefreshData();
             }
@@ -325,16 +390,30 @@ export default function App() {
     <div className="min-h-screen flex flex-col font-sans bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 transition-colors">
       {/* Toast Notification for Real-Time Status & Audit Updates */}
       {toastNotification && (
-        <div className="fixed top-20 right-4 z-50 max-w-sm bg-blue-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl border border-blue-700 flex items-center gap-3 animate-in slide-in-from-top-4 duration-200">
+        <div
+          className={`fixed top-20 right-4 z-50 max-w-sm text-white text-xs px-4 py-3 rounded-xl shadow-2xl border flex items-center gap-3 animate-in slide-in-from-top-4 duration-200 ${
+            toastNotification.variant === 'error'
+              ? 'bg-red-900 border-red-700'
+              : 'bg-blue-900 border-blue-700'
+          }`}
+        >
           <Bell className="w-4 h-4 text-amber-300 shrink-0" />
-          <p className="flex-1 leading-snug">{toastNotification}</p>
+          <p className="flex-1 leading-snug">{toastNotification.message}</p>
           <button
             onClick={() => setToastNotification(null)}
-            className="text-blue-300 hover:text-white"
+            className="text-blue-200 hover:text-white"
           >
             &times;
           </button>
         </div>
+      )}
+
+      {/* Non-intrusive top progress bar while syncing Supabase */}
+      {isSyncingSupabase && (
+        <div
+          aria-label="Menyinkronkan data Supabase"
+          className="fixed top-0 left-0 right-0 z-50 h-0.5 bg-blue-600/80 animate-pulse"
+        />
       )}
 
       {/* Top Navbar: only on public landing ('home'), tracking ('tracking'), and scan_qr ('scan_qr') */}
@@ -434,29 +513,38 @@ export default function App() {
                       ...landingConfig,
                       tampilkanKalenderDiDashboardAtas: show
                     };
-                    void configRepository.saveSystemConfig(
-                      updatedConfig,
-                      currentUser?.namaLengkap || 'Admin'
-                    );
+                    void configRepository
+                      .saveSystemConfig(updatedConfig, currentUser?.namaLengkap || 'Admin')
+                      .then(res => {
+                        if (!res.success && res.error) {
+                          showPushToast(`Tersimpan lokal, sinkronisasi Supabase tertunda: ${res.error}`, 'error');
+                        }
+                      });
                     setLandingConfig(updatedConfig);
                   }
                 : undefined
             }
             onSaveJadwal={item => {
-              void calendarRepository.saveSchedule(
-                item,
-                currentUser?.namaLengkap || 'PIC Lapangan'
-              );
+              void calendarRepository
+                .saveSchedule(item, currentUser?.namaLengkap || 'PIC Lapangan', currentUser?.role)
+                .then(res => {
+                  if (!res.success && res.error) {
+                    showPushToast(`Jadwal tersimpan lokal, namun Supabase menolak: ${res.error}`, 'error');
+                  }
+                });
               const updated = StorageService.getJadwalKalender();
               setJadwalKalender(updated);
               handleRefreshData();
               showPushToast(`Jadwal kalender "${item.jenisKegiatan} - ${item.namaPenerima}" berhasil disimpan.`);
             }}
             onDeleteJadwal={id => {
-              void calendarRepository.deleteScheduleById(
-                id,
-                currentUser?.namaLengkap || 'Admin'
-              );
+              void calendarRepository
+                .deleteScheduleById(id, currentUser?.namaLengkap || 'Admin')
+                .then(res => {
+                  if (!res.success && res.error) {
+                    showPushToast(`Dihapus lokal, namun sinkronisasi Supabase gagal: ${res.error}`, 'error');
+                  }
+                });
               const updated = StorageService.getJadwalKalender();
               setJadwalKalender(updated);
               handleRefreshData();

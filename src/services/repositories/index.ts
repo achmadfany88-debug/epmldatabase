@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { supabase, isSupabaseConfigured } from '../../utils/supabase';
+import { supabase, isSupabaseConfigured, formatSupabaseError } from '../../utils/supabase';
 import { StorageService } from '../storageService';
 import { EPML_STORAGE_BUCKET } from '../supabaseService';
 import { deterministicUuidFromLegacyKey } from '../migrationService';
@@ -17,7 +17,10 @@ import {
   JadwalSurveiMonitoringItem,
   ArtikelItem,
   LandingPageConfig,
-  SystemAuditLog
+  SystemAuditLog,
+  UserAccount,
+  UserRole,
+  AdminMenuTab
 } from '../../types';
 
 // =============================================================================
@@ -233,10 +236,12 @@ export const bantuanRepository = {
         if (params?.kabupatenKota) query = query.eq('kabupaten_kota', params.kabupatenKota);
         if (params?.statusTahap) query = query.eq('status_tahap', params.statusTahap);
         if (params?.search?.trim()) {
-          const q = params.search.trim();
-          query = query.or(
-            `nama_penerima.ilike.%${q}%,legacy_id.ilike.%${q}%,kabupaten_kota.ilike.%${q}%`
-          );
+          const q = params.search.trim().replace(/[(),%]/g, ' ').trim();
+          if (q) {
+            query = query.or(
+              `nama_penerima.ilike.%${q}%,legacy_id.ilike.%${q}%,kabupaten_kota.ilike.%${q}%`
+            );
+          }
         }
 
         const from = (page - 1) * pageSize;
@@ -476,140 +481,250 @@ export const bantuanRepository = {
     };
   },
 
-  async save(item: BantuanItem, actorName: string = 'Admin'): Promise<RepositoryResult<BantuanItem>> {
+  async save(
+    item: BantuanItem,
+    actorName: string = 'Admin',
+    actorRole?: UserRole
+  ): Promise<RepositoryResult<BantuanItem>> {
     await StorageService.saveBantuan(item, actorName);
 
     if (isSupabaseConfigured()) {
       try {
-        const payload = {
-          legacy_id: item.id,
-          nama_penerima: item.namaPenerima,
-          pic_asesmen: item.picAsesmen || actorName,
-          kategori_inisiatif: item.kategoriInisiatif || 'BI Driven',
-          status_asesmen: item.statusAsesmen || 'Disetujui',
-          alamat: item.alamat || '-',
-          kabupaten_kota: item.kabupatenKota || 'Kota Surabaya',
-          latitude: Number(item.latitude ?? -7.2575),
-          longitude: Number(item.longitude ?? 112.7521),
-          no_hp: item.noHp || null,
-          kategori_lembaga: item.kategoriLembaga || 'UMKM / Koperasi',
-          kategori_bantuan: item.kategoriBantuan || 'Pemberdayaan Masyarakat',
-          bentuk_bantuan: item.bentukBantuan || 'Barang',
-          jenis_barang: item.jenisBarang || null,
-          daftar_jenis_barang: item.daftarJenisBarang || null,
-          spesifikasi_barang_json: item.spesifikasiBarangList || [],
-          detail_bantuan: item.detailBantuan || '-',
-          qty: Math.max(1, Number(item.qty) || 1),
-          satuan: item.satuan || 'Unit',
-          vendor_penyedia: item.vendorPenyedia || null,
-          daftar_vendor_json: item.daftarVendor || [],
-          daftar_barang_vendor_json: item.daftarBarangVendor || [],
-          harga_satuan: Number(item.hargaSatuan || 0),
-          nominal_bantuan: Number(item.nominalBantuan || 0),
-          status_tahap: item.statusTahap || 'Pengadaan',
-          status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
-          catatan_kondisi_fisik: item.catatanKondisiFisik || null,
-          tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
-          tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
-          triwulan: item.triwulan || 'Q1',
-          tahun: Number(item.tahun) || new Date().getFullYear(),
-          drive_metadata: {
-            driveYearFolderId: item.driveYearFolderId,
-            driveYearFolderName: item.driveYearFolderName,
-            driveRecipientFolderId: item.driveRecipientFolderId,
-            driveRecipientFolderName: item.driveRecipientFolderName,
-            driveRecipientFolderUrl: item.driveRecipientFolderUrl,
-            driveUploadedPhotoMap: item.driveUploadedPhotoMap,
-            driveLastSyncedAt: item.driveLastSyncedAt
-          },
-          is_deleted: false,
-          deleted_at: null
+        const driveMetadataPayload = {
+          driveYearFolderId: item.driveYearFolderId,
+          driveYearFolderName: item.driveYearFolderName,
+          driveRecipientFolderId: item.driveRecipientFolderId,
+          driveRecipientFolderName: item.driveRecipientFolderName,
+          driveRecipientFolderUrl: item.driveRecipientFolderUrl,
+          driveUploadedPhotoMap: item.driveUploadedPhotoMap,
+          driveLastSyncedAt: item.driveLastSyncedAt
         };
 
-        const { data: savedRow, error } = await supabase
+        // Check existing row first so UPDATE does not trigger INSERT RLS policy (critical for PIC role)
+        const { data: existingRow } = await supabase
           .from('bantuan')
-          .upsert(payload, { onConflict: 'legacy_id' })
           .select('id')
-          .single();
+          .eq('legacy_id', item.id)
+          .maybeSingle();
 
-        if (!error && savedRow?.id) {
-          // Also keep child bantuan_items, bantuan_unit_satuan, and unit_qr_aliases synced
-          const bantuanUuid = savedRow.id;
+        const isPicRole = actorRole === 'PIC Asesmen & Lapangan';
+        let savedRowId: string | null = existingRow?.id || null;
+        let writeError: unknown = null;
+
+        if (existingRow?.id) {
+          const updatePayload = isPicRole
+            ? {
+                // Strictly PIC-allowlisted columns per trg_guard_bantuan_pic_update
+                status_asesmen: item.statusAsesmen || 'Disetujui',
+                status_tahap: item.statusTahap || 'Pengadaan',
+                status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
+                catatan_kondisi_fisik: item.catatanKondisiFisik || null,
+                latitude: Number(item.latitude ?? -7.2575),
+                longitude: Number(item.longitude ?? 112.7521),
+                tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
+                drive_metadata: driveMetadataPayload
+              }
+            : {
+                nama_penerima: item.namaPenerima,
+                pic_asesmen: item.picAsesmen || actorName,
+                kategori_inisiatif: item.kategoriInisiatif || 'BI Driven',
+                status_asesmen: item.statusAsesmen || 'Disetujui',
+                alamat: item.alamat || '-',
+                kabupaten_kota: item.kabupatenKota || 'Kota Surabaya',
+                latitude: Number(item.latitude ?? -7.2575),
+                longitude: Number(item.longitude ?? 112.7521),
+                no_hp: item.noHp || null,
+                kategori_lembaga: item.kategoriLembaga || 'UMKM / Koperasi',
+                kategori_bantuan: item.kategoriBantuan || 'Pemberdayaan Masyarakat',
+                bentuk_bantuan: item.bentukBantuan || 'Barang',
+                jenis_barang: item.jenisBarang || null,
+                daftar_jenis_barang: item.daftarJenisBarang || null,
+                spesifikasi_barang_json: item.spesifikasiBarangList || [],
+                detail_bantuan: item.detailBantuan || '-',
+                qty: Math.max(1, Number(item.qty) || 1),
+                satuan: item.satuan || 'Unit',
+                vendor_penyedia: item.vendorPenyedia || null,
+                daftar_vendor_json: item.daftarVendor || [],
+                daftar_barang_vendor_json: item.daftarBarangVendor || [],
+                harga_satuan: Number(item.hargaSatuan || 0),
+                nominal_bantuan: Number(item.nominalBantuan || 0),
+                status_tahap: item.statusTahap || 'Pengadaan',
+                status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
+                catatan_kondisi_fisik: item.catatanKondisiFisik || null,
+                tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
+                tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
+                triwulan: item.triwulan || 'Q1',
+                tahun: Number(item.tahun) || new Date().getFullYear(),
+                drive_metadata: driveMetadataPayload,
+                is_deleted: false,
+                deleted_at: null
+              };
+
+          const { error } = await supabase
+            .from('bantuan')
+            .update(updatePayload)
+            .eq('id', existingRow.id);
+          writeError = error;
+        } else {
+          const insertPayload = {
+            legacy_id: item.id,
+            nama_penerima: item.namaPenerima,
+            pic_asesmen: item.picAsesmen || actorName,
+            kategori_inisiatif: item.kategoriInisiatif || 'BI Driven',
+            status_asesmen: item.statusAsesmen || 'Disetujui',
+            alamat: item.alamat || '-',
+            kabupaten_kota: item.kabupatenKota || 'Kota Surabaya',
+            latitude: Number(item.latitude ?? -7.2575),
+            longitude: Number(item.longitude ?? 112.7521),
+            no_hp: item.noHp || null,
+            kategori_lembaga: item.kategoriLembaga || 'UMKM / Koperasi',
+            kategori_bantuan: item.kategoriBantuan || 'Pemberdayaan Masyarakat',
+            bentuk_bantuan: item.bentukBantuan || 'Barang',
+            jenis_barang: item.jenisBarang || null,
+            daftar_jenis_barang: item.daftarJenisBarang || null,
+            spesifikasi_barang_json: item.spesifikasiBarangList || [],
+            detail_bantuan: item.detailBantuan || '-',
+            qty: Math.max(1, Number(item.qty) || 1),
+            satuan: item.satuan || 'Unit',
+            vendor_penyedia: item.vendorPenyedia || null,
+            daftar_vendor_json: item.daftarVendor || [],
+            daftar_barang_vendor_json: item.daftarBarangVendor || [],
+            harga_satuan: Number(item.hargaSatuan || 0),
+            nominal_bantuan: Number(item.nominalBantuan || 0),
+            status_tahap: item.statusTahap || 'Pengadaan',
+            status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
+            catatan_kondisi_fisik: item.catatanKondisiFisik || null,
+            tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
+            tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
+            triwulan: item.triwulan || 'Q1',
+            tahun: Number(item.tahun) || new Date().getFullYear(),
+            drive_metadata: driveMetadataPayload,
+            is_deleted: false,
+            deleted_at: null
+          };
+
+          const { data: insertedRow, error } = await supabase
+            .from('bantuan')
+            .insert(insertPayload)
+            .select('id')
+            .single();
+          savedRowId = insertedRow?.id || null;
+          writeError = error;
+        }
+
+        if (!writeError && savedRowId) {
+          const bantuanUuid = savedRowId;
           const catalogItems = StorageService.extractItemCatalogForBantuan(item);
-          const itemRows: Record<string, unknown>[] = [];
-          const unitRows: Record<string, unknown>[] = [];
-          const aliasRows: Record<string, unknown>[] = [];
 
-          catalogItems.forEach((catItem, itemIdx) => {
-            const legacyItemId =
-              catItem.itemId || `${item.id}-ITM-${String(itemIdx + 1).padStart(2, '0')}`;
-            const itemUuid = deterministicUuidFromLegacyKey(
-              'bantuan_item',
-              `${item.id}::${legacyItemId}`
-            );
-            itemRows.push({
-              id: itemUuid,
-              legacy_id: legacyItemId,
-              bantuan_id: bantuanUuid,
-              unit_index: itemIdx + 1,
-              nama_barang: catItem.namaBarang,
-              jenis_barang: catItem.jenisBarang || null,
-              spesifikasi: catItem.spesifikasi || null,
-              qty: Math.max(1, catItem.qty || 1),
-              satuan: catItem.satuan || 'Unit',
-              harga_satuan: Number(item.hargaSatuan || 0),
-              vendor_penyedia: catItem.vendorPenyedia || item.vendorPenyedia || null,
-              kondisi: catItem.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
-              catatan: catItem.catatan || null,
-              kode_qr_range: catItem.kodeQrUnit || null,
-              updated_by_name: catItem.updatedBy || actorName
+          if (isPicRole) {
+            // PIC updates only allowed condition/note columns on existing units (respects pol_unit_satuan_update)
+            for (const catItem of catalogItems) {
+              for (const unit of catItem.rincianUnit || []) {
+                const kodeUnit = (
+                  unit.kodeQrUnit ||
+                  `${item.id}-U${String(unit.globalUnitIndex).padStart(2, '0')}`
+                )
+                  .trim()
+                  .toUpperCase();
+                await supabase
+                  .from('bantuan_unit_satuan')
+                  .update({
+                    kondisi: unit.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
+                    catatan: unit.catatan || null,
+                    updated_by_name: unit.updatedBy || actorName
+                  })
+                  .eq('kode_qr_unit', kodeUnit);
+              }
+            }
+          } else {
+            const itemRows: Record<string, unknown>[] = [];
+            const unitRows: Record<string, unknown>[] = [];
+            const aliasRows: Record<string, unknown>[] = [];
+
+            catalogItems.forEach((catItem, itemIdx) => {
+              const legacyItemId =
+                catItem.itemId || `${item.id}-ITM-${String(itemIdx + 1).padStart(2, '0')}`;
+              const itemUuid = deterministicUuidFromLegacyKey(
+                'bantuan_item',
+                `${item.id}::${legacyItemId}`
+              );
+              itemRows.push({
+                id: itemUuid,
+                legacy_id: legacyItemId,
+                bantuan_id: bantuanUuid,
+                unit_index: itemIdx + 1,
+                nama_barang: catItem.namaBarang,
+                jenis_barang: catItem.jenisBarang || null,
+                spesifikasi: catItem.spesifikasi || null,
+                qty: Math.max(1, catItem.qty || 1),
+                satuan: catItem.satuan || 'Unit',
+                harga_satuan: Number(item.hargaSatuan || 0),
+                vendor_penyedia: catItem.vendorPenyedia || item.vendorPenyedia || null,
+                kondisi: catItem.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
+                catatan: catItem.catatan || null,
+                kode_qr_range: catItem.kodeQrUnit || null,
+                updated_by_name: catItem.updatedBy || actorName
+              });
+
+              for (const unit of catItem.rincianUnit || []) {
+                const kodeUnit = (
+                  unit.kodeQrUnit ||
+                  `${item.id}-U${String(unit.globalUnitIndex).padStart(2, '0')}`
+                )
+                  .trim()
+                  .toUpperCase();
+                const unitUuid = deterministicUuidFromLegacyKey('unit_satuan', kodeUnit);
+
+                unitRows.push({
+                  id: unitUuid,
+                  legacy_unit_id: unit.unitId || `${legacyItemId}-U${unit.unitNumber}`,
+                  bantuan_id: bantuanUuid,
+                  item_id: itemUuid,
+                  unit_number: Math.max(1, unit.unitNumber || 1),
+                  global_unit_index: Math.max(1, unit.globalUnitIndex || 1),
+                  kode_qr_unit: kodeUnit,
+                  nama_unit: unit.namaUnit || catItem.namaBarang,
+                  kondisi: unit.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
+                  catatan: unit.catatan || null,
+                  updated_by_name: unit.updatedBy || actorName
+                });
+
+                aliasRows.push({
+                  id: deterministicUuidFromLegacyKey('qr_alias', kodeUnit),
+                  qr_code: kodeUnit,
+                  unit_id: unitUuid,
+                  bantuan_id: bantuanUuid,
+                  item_id: itemUuid,
+                  is_primary: true,
+                  status: 'ACTIVE'
+                });
+              }
             });
 
-            for (const unit of catItem.rincianUnit || []) {
-              const kodeUnit = (
-                unit.kodeQrUnit ||
-                `${item.id}-U${String(unit.globalUnitIndex).padStart(2, '0')}`
-              )
-                .trim()
-                .toUpperCase();
-              const unitUuid = deterministicUuidFromLegacyKey('unit_satuan', kodeUnit);
-
-              unitRows.push({
-                id: unitUuid,
-                legacy_unit_id: unit.unitId || `${legacyItemId}-U${unit.unitNumber}`,
-                bantuan_id: bantuanUuid,
-                item_id: itemUuid,
-                unit_number: Math.max(1, unit.unitNumber || 1),
-                global_unit_index: Math.max(1, unit.globalUnitIndex || 1),
-                kode_qr_unit: kodeUnit,
-                nama_unit: unit.namaUnit || catItem.namaBarang,
-                kondisi: unit.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
-                catatan: unit.catatan || null,
-                updated_by_name: unit.updatedBy || actorName
-              });
-
-              aliasRows.push({
-                id: deterministicUuidFromLegacyKey('qr_alias', kodeUnit),
-                qr_code: kodeUnit,
-                unit_id: unitUuid,
-                bantuan_id: bantuanUuid,
-                item_id: itemUuid,
-                is_primary: true,
-                status: 'ACTIVE'
-              });
+            if (itemRows.length > 0) {
+              const { error: itemErr } = await supabase
+                .from('bantuan_items')
+                .upsert(itemRows, { onConflict: 'legacy_id' });
+              if (itemErr) {
+                console.warn('[bantuanRepository.save] bantuan_items sync warning:', itemErr.message);
+              }
             }
-          });
-
-          if (itemRows.length > 0) {
-            await supabase.from('bantuan_items').upsert(itemRows, { onConflict: 'legacy_id' });
-          }
-          if (unitRows.length > 0) {
-            await supabase
-              .from('bantuan_unit_satuan')
-              .upsert(unitRows, { onConflict: 'kode_qr_unit' });
-          }
-          if (aliasRows.length > 0) {
-            await supabase.from('unit_qr_aliases').upsert(aliasRows, { onConflict: 'qr_code' });
+            if (unitRows.length > 0) {
+              const { error: unitErr } = await supabase
+                .from('bantuan_unit_satuan')
+                .upsert(unitRows, { onConflict: 'kode_qr_unit' });
+              if (unitErr) {
+                console.warn('[bantuanRepository.save] bantuan_unit_satuan sync warning:', unitErr.message);
+              }
+            }
+            if (aliasRows.length > 0) {
+              const { error: aliasErr } = await supabase
+                .from('unit_qr_aliases')
+                .upsert(aliasRows, { onConflict: 'qr_code' });
+              if (aliasErr) {
+                console.warn('[bantuanRepository.save] unit_qr_aliases sync warning:', aliasErr.message);
+              }
+            }
           }
 
           return { success: true, data: item, source: 'supabase' };
@@ -617,14 +732,14 @@ export const bantuanRepository = {
         return {
           success: false,
           data: item,
-          error: error?.message || 'Supabase upsert error',
+          error: formatSupabaseError(writeError, 'Gagal menyimpan data bantuan ke Supabase.'),
           source: 'local_fallback'
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return {
           success: false,
           data: item,
-          error: err?.message || 'Supabase upsert error',
+          error: formatSupabaseError(err, 'Gagal menyimpan data bantuan ke Supabase.'),
           source: 'local_fallback'
         };
       }
@@ -649,9 +764,19 @@ export const bantuanRepository = {
         if (!error) {
           return { success: true, data: true, source: 'supabase' };
         }
-        return { success: false, data: true, error: error.message, source: 'local_fallback' };
-      } catch (err: any) {
-        return { success: false, data: true, error: err?.message, source: 'local_fallback' };
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal menghapus bantuan di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal menghapus bantuan di Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
 
@@ -1097,9 +1222,19 @@ export const vendorRepository = {
           { onConflict: 'legacy_id' }
         );
         if (!error) return { success: true, data: saved, source: 'supabase' };
-        return { success: false, data: saved, error: error.message, source: 'local_fallback' };
-      } catch (err: any) {
-        return { success: false, data: saved, error: err?.message, source: 'local_fallback' };
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(error, 'Gagal menyimpan vendor ke Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(err, 'Gagal menyimpan vendor ke Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
 
@@ -1115,8 +1250,19 @@ export const vendorRepository = {
           .update({ is_active: false })
           .eq('legacy_id', vendorId);
         if (!error) return { success: true, data: true, source: 'supabase' };
-      } catch {
-        // Fallback already completed
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal menonaktifkan vendor di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal menonaktifkan vendor di Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
     return { success: true, data: true, source: 'local_fallback' };
@@ -1175,11 +1321,62 @@ export const calendarRepository = {
 
   async saveSchedule(
     item: JadwalSurveiMonitoringItem,
-    actorName: string = 'Admin'
+    actorName: string = 'Admin',
+    actorRole?: UserRole
   ): Promise<RepositoryResult<JadwalSurveiMonitoringItem>> {
     const saved = StorageService.saveJadwalKalender(item, actorName);
     if (isSupabaseConfigured()) {
       try {
+        const { data: existingSchedule } = await supabase
+          .from('jadwal_survei_monitoring')
+          .select('id')
+          .eq('legacy_id', saved.id)
+          .maybeSingle();
+
+        const isPicRole = actorRole === 'PIC Asesmen & Lapangan';
+
+        if (existingSchedule?.id) {
+          const updatePayload = isPicRole
+            ? {
+                // PIC-allowlisted fields per trg_guard_jadwal_pic_update
+                tanggal: saved.tanggal,
+                waktu_mulai: saved.waktuMulai || '09:00',
+                waktu_selesai: saved.waktuSelesai || '12:00',
+                status_jadwal: saved.statusJadwal || 'Terjadwal',
+                catatan_agenda: saved.catatanAgenda || null,
+                hasil_temuan: saved.hasilTemuan || null
+              }
+            : {
+                nama_penerima: saved.namaPenerima,
+                kabupaten_kota: saved.kabupatenKota || 'Jawa Timur',
+                alamat: saved.alamat || null,
+                jenis_kegiatan: saved.jenisKegiatan || 'Monitoring Lapangan',
+                kategori_inisiatif: saved.kategoriInisiatif || 'BI Driven',
+                kategori_bantuan: saved.kategoriBantuan || null,
+                tanggal: saved.tanggal,
+                waktu_mulai: saved.waktuMulai || '09:00',
+                waktu_selesai: saved.waktuSelesai || '12:00',
+                pic_pelaksana: saved.picPelaksana || actorName,
+                tim_pendamping: saved.timPendamping || null,
+                status_jadwal: saved.statusJadwal || 'Terjadwal',
+                catatan_agenda: saved.catatanAgenda || null,
+                hasil_temuan: saved.hasilTemuan || null,
+                tampilkan_di_dashboard_atas: saved.tampilkanDiDashboardAtas !== false
+              };
+
+          const { error } = await supabase
+            .from('jadwal_survei_monitoring')
+            .update(updatePayload)
+            .eq('id', existingSchedule.id);
+          if (!error) return { success: true, data: saved, source: 'supabase' };
+          return {
+            success: false,
+            data: saved,
+            error: formatSupabaseError(error, 'Gagal memperbarui jadwal di Supabase.'),
+            source: 'local_fallback'
+          };
+        }
+
         let bantuanUuid: string | null = null;
         if (saved.bantuanId) {
           const { data: parent } = await supabase
@@ -1190,32 +1387,40 @@ export const calendarRepository = {
           bantuanUuid = parent?.id || null;
         }
 
-        const { error } = await supabase.from('jadwal_survei_monitoring').upsert(
-          {
-            legacy_id: saved.id,
-            bantuan_id: bantuanUuid,
-            legacy_bantuan_id: saved.bantuanId || null,
-            nama_penerima: saved.namaPenerima,
-            kabupaten_kota: saved.kabupatenKota || 'Jawa Timur',
-            alamat: saved.alamat || null,
-            jenis_kegiatan: saved.jenisKegiatan || 'Monitoring Lapangan',
-            kategori_inisiatif: saved.kategoriInisiatif || 'BI Driven',
-            kategori_bantuan: saved.kategoriBantuan || null,
-            tanggal: saved.tanggal,
-            waktu_mulai: saved.waktuMulai || '09:00',
-            waktu_selesai: saved.waktuSelesai || '12:00',
-            pic_pelaksana: saved.picPelaksana || actorName,
-            tim_pendamping: saved.timPendamping || null,
-            status_jadwal: saved.statusJadwal || 'Terjadwal',
-            catatan_agenda: saved.catatanAgenda || null,
-            hasil_temuan: saved.hasilTemuan || null,
-            tampilkan_di_dashboard_atas: saved.tampilkanDiDashboardAtas !== false
-          },
-          { onConflict: 'legacy_id' }
-        );
+        const { error } = await supabase.from('jadwal_survei_monitoring').insert({
+          legacy_id: saved.id,
+          bantuan_id: bantuanUuid,
+          legacy_bantuan_id: saved.bantuanId || null,
+          nama_penerima: saved.namaPenerima,
+          kabupaten_kota: saved.kabupatenKota || 'Jawa Timur',
+          alamat: saved.alamat || null,
+          jenis_kegiatan: saved.jenisKegiatan || 'Monitoring Lapangan',
+          kategori_inisiatif: saved.kategoriInisiatif || 'BI Driven',
+          kategori_bantuan: saved.kategoriBantuan || null,
+          tanggal: saved.tanggal,
+          waktu_mulai: saved.waktuMulai || '09:00',
+          waktu_selesai: saved.waktuSelesai || '12:00',
+          pic_pelaksana: saved.picPelaksana || actorName,
+          tim_pendamping: saved.timPendamping || null,
+          status_jadwal: saved.statusJadwal || 'Terjadwal',
+          catatan_agenda: saved.catatanAgenda || null,
+          hasil_temuan: saved.hasilTemuan || null,
+          tampilkan_di_dashboard_atas: saved.tampilkanDiDashboardAtas !== false
+        });
         if (!error) return { success: true, data: saved, source: 'supabase' };
-      } catch {
-        // Fallback already persisted locally
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(error, 'Gagal menyimpan jadwal ke Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(err, 'Gagal menyimpan jadwal ke Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
     return { success: true, data: saved, source: 'local_fallback' };
@@ -1241,8 +1446,19 @@ export const calendarRepository = {
         if (!error) {
           return { success: true, data: true, source: 'supabase' };
         }
-      } catch (err) {
-        console.warn('[calendarRepository.deleteScheduleById] Fallback to local:', err);
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal menghapus jadwal di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal menghapus jadwal di Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
 
@@ -1443,6 +1659,45 @@ export const articleRepository = {
     return { success: true, data: localArticles, source: 'local_fallback' };
   },
 
+  async listAllArticles(): Promise<RepositoryResult<ArtikelItem[]>> {
+    const localArticles = StorageService.getArtikelList();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('artikel_berita')
+          .select(
+            'id, legacy_id, judul, kategori, tanggal, kabupaten, ringkasan, isi_lengkap, gambar, penulis, status_publikasi, tampilkan_di_beranda, created_at, updated_at'
+          )
+          .order('created_at', { ascending: false });
+
+        if (!error && data && data.length > 0) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((row: Record<string, any>) => ({
+              id: row.legacy_id || row.id,
+              judul: row.judul,
+              kategori: row.kategori || 'Informasi Umum',
+              tanggal: row.tanggal || row.created_at,
+              kabupaten: row.kabupaten || 'Jawa Timur',
+              ringkasan: row.ringkasan || '',
+              isiLengkap: row.isi_lengkap || '',
+              gambar: row.gambar || '',
+              penulis: row.penulis || 'Tim Humas BI Jatim',
+              statusPublikasi: (row.status_publikasi || 'Published') as 'Published' | 'Draft',
+              tampilkanDiBeranda: row.tampilkan_di_beranda !== false,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at
+            }))
+          };
+        }
+      } catch (err) {
+        console.warn('[articleRepository.listAllArticles] Fallback to local:', err);
+      }
+    }
+    return { success: true, data: localArticles, source: 'local_fallback' };
+  },
+
   async saveArticle(item: ArtikelItem, actorName: string = 'Admin'): Promise<RepositoryResult<ArtikelItem>> {
     const saved = StorageService.saveArtikel(item, actorName);
     if (isSupabaseConfigured()) {
@@ -1464,8 +1719,19 @@ export const articleRepository = {
           { onConflict: 'legacy_id' }
         );
         if (!error) return { success: true, data: saved, source: 'supabase' };
-      } catch {
-        // Fallback already persisted locally
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(error, 'Gagal menyimpan artikel ke Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: saved,
+          error: formatSupabaseError(err, 'Gagal menyimpan artikel ke Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
     return { success: true, data: saved, source: 'local_fallback' };
@@ -1480,8 +1746,19 @@ export const articleRepository = {
           .delete()
           .eq('legacy_id', articleId);
         if (!error) return { success: true, data: true, source: 'supabase' };
-      } catch {
-        // Fallback already persisted locally
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal menghapus artikel di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal menghapus artikel di Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
     return { success: true, data: true, source: 'local_fallback' };
@@ -1658,8 +1935,19 @@ export const configRepository = {
           { onConflict: 'id' }
         );
         if (!error) return { success: true, data: config, source: 'supabase' };
-      } catch {
-        // Fallback already persisted locally
+        return {
+          success: false,
+          data: config,
+          error: formatSupabaseError(error, 'Gagal menyimpan konfigurasi sistem ke Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: config,
+          error: formatSupabaseError(err, 'Gagal menyimpan konfigurasi sistem ke Supabase.'),
+          source: 'local_fallback'
+        };
       }
     }
     return { success: true, data: config, source: 'local_fallback' };
@@ -1710,5 +1998,211 @@ export const auditRepository = {
       source: 'local_fallback',
       data: localLogs
     };
+  }
+};
+
+// =============================================================================
+// 11. USER PROFILE REPOSITORY (Aligned with 0001 `user_profiles`, RLS-Protected)
+// =============================================================================
+
+export const userRepository = {
+  /**
+   * Lists user profiles from Supabase `user_profiles` (never includes passwords or secrets).
+   */
+  async listUsers(): Promise<RepositoryResult<UserAccount[]>> {
+    const localUsers = StorageService.getUsers();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('user_profiles')
+          .select(
+            'id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at'
+          )
+          .order('created_at', { ascending: false });
+
+        if (!error && data && data.length > 0) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((row: Record<string, any>) => ({
+              id: row.legacy_id || row.id,
+              username: row.username,
+              namaLengkap: row.full_name,
+              email: row.email,
+              role: row.role as UserRole,
+              allowedMenus: (row.allowed_menus || []) as AdminMenuTab[],
+              isEmailVerified: Boolean(row.is_active && row.is_email_verified),
+              twoFactorEnabled: false,
+              lastLogin: row.last_login
+                ? new Date(row.last_login).toLocaleString('id-ID') + ' WIB'
+                : '-',
+              createdAt: row.created_at ? String(row.created_at).slice(0, 10) : ''
+            }))
+          };
+        }
+      } catch (err) {
+        console.warn('[userRepository.listUsers] Fallback to local:', err);
+      }
+    }
+    return { success: true, data: localUsers, source: 'local_fallback' };
+  },
+
+  /**
+   * Updates an existing Supabase `user_profiles` record (Super Admin only for role/active/menu changes).
+   * Never writes plaintext passwords or secret keys to `user_profiles`.
+   */
+  async saveUserProfile(
+    user: UserAccount,
+    actorName: string = 'Admin'
+  ): Promise<RepositoryResult<UserAccount>> {
+    StorageService.saveUser(user, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
+            user.id
+          );
+        let existingProfileId: string | null = null;
+        if (isUuid) {
+          const { data } = await supabase
+            .from('user_profiles')
+            .select('id')
+            .eq('id', user.id)
+            .maybeSingle();
+          existingProfileId = data?.id || null;
+        } else {
+          const { data: byLegacy } = await supabase
+            .from('user_profiles')
+            .select('id')
+            .eq('legacy_id', user.id)
+            .maybeSingle();
+          if (byLegacy?.id) {
+            existingProfileId = byLegacy.id;
+          } else if (user.email) {
+            const { data: byEmail } = await supabase
+              .from('user_profiles')
+              .select('id')
+              .eq('email', user.email.toLowerCase())
+              .maybeSingle();
+            existingProfileId = byEmail?.id || null;
+          }
+        }
+
+        if (existingProfileId) {
+          const { error } = await supabase
+            .from('user_profiles')
+            .update({
+              full_name: user.namaLengkap,
+              role: user.role,
+              allowed_menus: user.allowedMenus || [],
+              is_active: Boolean(user.isEmailVerified),
+              is_email_verified: Boolean(user.isEmailVerified)
+            })
+            .eq('id', existingProfileId);
+
+          if (!error) return { success: true, data: user, source: 'supabase' };
+          return {
+            success: false,
+            data: user,
+            error: formatSupabaseError(error, 'Gagal memperbarui profil pengguna di Supabase.'),
+            source: 'local_fallback'
+          };
+        }
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: user,
+          error: formatSupabaseError(err, 'Gagal menyinkronkan profil pengguna ke Supabase.'),
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: user, source: 'local_fallback' };
+  },
+
+  /**
+   * Toggles active/verification status on a user profile in Supabase (Super Admin RLS enforced).
+   */
+  async toggleUserActive(
+    userId: string,
+    actorName: string = 'Admin'
+  ): Promise<RepositoryResult<boolean>> {
+    StorageService.toggleEmailVerification(userId, actorName);
+    const updatedLocal = StorageService.getUsers().find(u => u.id === userId);
+
+    if (isSupabaseConfigured() && updatedLocal) {
+      try {
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
+            userId
+          );
+        const updateQuery = supabase
+          .from('user_profiles')
+          .update({
+            is_active: Boolean(updatedLocal.isEmailVerified),
+            is_email_verified: Boolean(updatedLocal.isEmailVerified)
+          });
+
+        const { error } = isUuid
+          ? await updateQuery.eq('id', userId)
+          : await updateQuery.eq('legacy_id', userId);
+
+        if (!error) return { success: true, data: true, source: 'supabase' };
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal mengubah status aktif pengguna di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal mengubah status aktif pengguna di Supabase.'),
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
+  },
+
+  /**
+   * Deletes or deactivates a user profile in Supabase (Super Admin only; self-delete blocked by RLS).
+   */
+  async deleteUser(userId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
+    StorageService.deleteUser(userId, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
+            userId
+          );
+        const deleteQuery = supabase.from('user_profiles').delete();
+        const { error } = isUuid
+          ? await deleteQuery.eq('id', userId)
+          : await deleteQuery.eq('legacy_id', userId);
+
+        if (!error) return { success: true, data: true, source: 'supabase' };
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(error, 'Gagal menghapus akun pengguna di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          data: true,
+          error: formatSupabaseError(err, 'Gagal menghapus akun pengguna di Supabase.'),
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
   }
 };

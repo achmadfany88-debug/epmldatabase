@@ -11,6 +11,7 @@ import {
   KondisiUnitSatuan
 } from '../../types';
 import { StorageService } from '../../services/storageService';
+import { bantuanRepository } from '../../services/repositories';
 import { WILAYAH_JAWA_TIMUR } from '../../data/initialData';
 import {
   Activity,
@@ -477,7 +478,7 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
       .map(i => `${i.namaBarang}: ${i.kondisi}${i.catatan ? ` (${i.catatan})` : ''}`)
       .join(' | ');
 
-    StorageService.updateKondisiFisikViaQR(
+    const updatedBantuan = StorageService.updateKondisiFisikViaQR(
       bantuan.id,
       recipientKondisi,
       globalSummary,
@@ -485,6 +486,9 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
       currentActorName,
       updatedItems
     );
+    if (updatedBantuan) {
+      void bantuanRepository.save(updatedBantuan, currentActorName);
+    }
 
     setActiveUnitEditorKey(null);
     setSavedBannerInfo({
@@ -594,7 +598,7 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
 
     const finalGlobalNote = draftGlobalNoteMap[bantuan.id]?.trim() || itemSummaryNote;
 
-    StorageService.updateKondisiFisikViaQR(
+    const updatedBantuan = StorageService.updateKondisiFisikViaQR(
       bantuan.id,
       derivedKondisi,
       finalGlobalNote,
@@ -602,6 +606,9 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
       currentActorName,
       updatedItems
     );
+    if (updatedBantuan) {
+      void bantuanRepository.save(updatedBantuan, currentActorName);
+    }
 
     setEditingBantuanId(null);
     setSavedBannerInfo({

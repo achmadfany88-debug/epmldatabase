@@ -86,6 +86,47 @@ export class AuthService {
   }
 
   /**
+   * Checks whether a live Supabase Auth session is currently active.
+   */
+  static async hasActiveSupabaseSession(): Promise<boolean> {
+    if (!isSupabaseConfigured()) return false;
+    try {
+      const { data, error } = await supabase.auth.getSession();
+      return Boolean(!error && data.session?.user);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Subscribes to Supabase Auth state changes (SIGNED_IN, TOKEN_REFRESHED, SIGNED_OUT)
+   * and returns an unsubscribe cleanup function.
+   */
+  static onAuthStateChange(
+    callback: (event: string, user: UserAccount | null) => void
+  ): () => void {
+    if (!isSupabaseConfigured()) {
+      return () => {};
+    }
+
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        callback(event, null);
+        return;
+      }
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        void this.getCurrentUser().then(profileUser => {
+          callback(event, profileUser);
+        });
+      }
+    });
+
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }
+
+  /**
    * Signs in with email/username and password via Supabase Auth when configured,
    * with safe fallback to local storage during transition before user migration.
    */
@@ -96,31 +137,19 @@ export class AuthService {
     const cleanId = identifier.trim();
     const cleanPass = password.trim();
 
+    if (!cleanId || !cleanPass) {
+      return {
+        success: false,
+        error: 'Username/Email dan Password wajib diisi.'
+      };
+    }
+
     if (isSupabaseConfigured()) {
       try {
-        // Resolve email if user typed username
-        let emailToUse = cleanId;
-        if (!cleanId.includes('@')) {
-          const { data: resolvedProfile } = await supabase
-            .from('user_profiles')
-            .select('email, is_active')
-            .ilike('username', cleanId)
-            .maybeSingle();
-
-          if (resolvedProfile) {
-            if (!resolvedProfile.is_active) {
-              return {
-                success: false,
-                error: 'Akun Anda sedang dinonaktifkan oleh Administrator.'
-              };
-            }
-            emailToUse = resolvedProfile.email;
-          }
-        }
-
-        if (emailToUse.includes('@')) {
+        // Direct email authentication via Supabase Auth (RLS-safe: never queries user_profiles as anon)
+        if (cleanId.includes('@')) {
           const { data, error } = await supabase.auth.signInWithPassword({
-            email: emailToUse,
+            email: cleanId.toLowerCase(),
             password: cleanPass
           });
 
@@ -130,9 +159,15 @@ export class AuthService {
               await supabase.auth.signOut();
               return {
                 success: false,
-                error: 'Profil pengguna tidak ditemukan atau telah dinonaktifkan.'
+                error: 'Profil pengguna tidak ditemukan atau telah dinonaktifkan oleh Super Admin.'
               };
             }
+            // Non-blocking last_login timestamp update allowed by pol_user_profiles_update (id = auth.uid())
+            void supabase
+              .from('user_profiles')
+              .update({ last_login: new Date().toISOString() })
+              .eq('id', data.user.id);
+
             return { success: true, user: profileUser };
           }
         }

@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LandingPageConfig, HeroSlideItem, UserAccount } from '../../types';
 import { StorageService } from '../../services/storageService';
+import { configRepository } from '../../services/repositories';
 import {
   DRIVE_VIDEO_FOLDER_URL,
   DRIVE_PHOTO_ARCHIVE_ROOT_URL,
@@ -188,7 +189,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       driveVideoYearFolderUrl: existingEntry?.videoYearFolderUrl || config.driveVideoYearFolderUrl
     };
     setConfig(nextConfig);
-    StorageService.saveLandingConfig(nextConfig, currentUser.namaLengkap);
+    void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
     onUpdateLandingConfig(nextConfig);
 
     if (!createInDriveNow) return;
@@ -213,7 +214,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
         driveVideoYearFolderUrl: entry.videoYearFolderUrl
       };
       setConfig(syncedConfig);
-      StorageService.saveLandingConfig(syncedConfig, currentUser.namaLengkap);
+      void configRepository.saveSystemConfig(syncedConfig, currentUser.namaLengkap);
       onUpdateLandingConfig(syncedConfig);
       setVideoSavedNotice(
         `Folder Tahun Anggaran "${entry.folderName}" otomatis dibuat & disiapkan di Arsip Video dan Arsip Foto Google Drive!`
@@ -254,7 +255,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
 
   // Handle Save
   const handleSave = () => {
-    StorageService.saveLandingConfig(config, currentUser.namaLengkap);
+    void configRepository.saveSystemConfig(config, currentUser.namaLengkap);
     onUpdateLandingConfig(config);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
@@ -275,7 +276,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       backgroundUrl: '/src/assets/images/bi_jatim_hero_1793505598999.jpg'
     };
     setConfig(defaultConfig);
-    StorageService.saveLandingConfig(defaultConfig, currentUser.namaLengkap);
+    void configRepository.saveSystemConfig(defaultConfig, currentUser.namaLengkap);
     onUpdateLandingConfig(defaultConfig);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
@@ -419,7 +420,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
           driveVideoFileId: driveUploaded.fileId,
           driveVideoWebViewLink: driveUploaded.webViewLink
         };
-        StorageService.saveLandingConfig(savedConfig, currentUser.namaLengkap);
+        void configRepository.saveSystemConfig(savedConfig, currentUser.namaLengkap);
         setConfig(savedConfig);
         onUpdateLandingConfig(savedConfig);
         setVideoSavedNotice(
@@ -598,7 +599,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                   '/src/assets/images/bi_jatim_hero_1793505598999.jpg'
               };
               setConfig(nextConfig);
-              StorageService.saveLandingConfig(nextConfig, currentUser.namaLengkap);
+              void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
               onUpdateLandingConfig(nextConfig);
             }}
             className={`p-4 rounded-xl border-2 text-left transition-all cursor-pointer relative ${
@@ -641,7 +642,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                 backgroundUrl: config.heroVideoUrl || PRESET_VIDEOS[0].url
               };
               setConfig(nextConfig);
-              StorageService.saveLandingConfig(nextConfig, currentUser.namaLengkap);
+              void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
               onUpdateLandingConfig(nextConfig);
             }}
             className={`p-4 rounded-xl border-2 text-left transition-all cursor-pointer relative ${
@@ -944,7 +945,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                         driveVideoYearFolderUrl: entry.videoYearFolderUrl
                       };
                       setConfig(nextCfg);
-                      StorageService.saveLandingConfig(nextCfg, currentUser.namaLengkap);
+                      void configRepository.saveSystemConfig(nextCfg, currentUser.namaLengkap);
                       onUpdateLandingConfig(nextCfg);
                       setVideoSavedNotice(
                         `Google Drive terhubung! Folder "${entry.folderName}" telah disiapkan otomatis di Arsip Video & Arsip Foto.`
@@ -1263,7 +1264,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                           uploadedVideoSize: undefined
                         };
                         setConfig(nextConfig);
-                        StorageService.saveLandingConfig(nextConfig, currentUser.namaLengkap);
+                        void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
                         onUpdateLandingConfig(nextConfig);
                         setVideoSavedNotice(`Preset video "${pv.label}" dipilih & disimpan.`);
                         setTimeout(() => setVideoSavedNotice(''), 4000);

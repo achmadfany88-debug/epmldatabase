@@ -21,12 +21,45 @@ const supabasePublishableKey: string = (
 ).trim();
 
 /**
- * Checks whether Supabase environment variables have been set.
+ * Defensive check to ensure a Supabase secret/service_role key is NEVER used in frontend code.
+ */
+function isForbiddenSecretKey(key: string): boolean {
+  if (!key) return false;
+  if (key.startsWith('sb_secret_')) return true;
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const decoded =
+        typeof atob === 'function'
+          ? atob(base64)
+          : Buffer.from(base64, 'base64').toString('utf-8');
+      const payload = JSON.parse(decoded) as { role?: string };
+      if (payload?.role === 'service_role') {
+        return true;
+      }
+    } catch {
+      // Non-JWT publishable key (e.g. sb_publishable_...) is valid
+    }
+  }
+  return false;
+}
+
+const hasUnsafeSecretKey = isForbiddenSecretKey(supabasePublishableKey);
+if (hasUnsafeSecretKey) {
+  console.error(
+    '[Supabase Security] Secret / service_role key terdeteksi pada variabel frontend dan ditolak otomatis. Gunakan hanya VITE_SUPABASE_PUBLISHABLE_KEY atau VITE_SUPABASE_ANON_KEY.'
+  );
+}
+
+/**
+ * Checks whether Supabase environment variables have been safely set with a public/publishable key.
  */
 export const isSupabaseConfigured = (): boolean => {
   return Boolean(
+    !hasUnsafeSecretKey &&
     supabaseUrl &&
-    supabaseUrl.startsWith('http') &&
+    /^https?:\/\//i.test(supabaseUrl) &&
     supabasePublishableKey &&
     supabasePublishableKey.length > 10
   );
@@ -60,12 +93,51 @@ export const supabase: SupabaseClient = createClient(
 );
 
 /**
+ * Translates PostgreSQL / PostgREST / RLS / Supabase Auth errors into clear, user-friendly messages.
+ */
+export function formatSupabaseError(error: unknown, fallback = 'Terjadi kendala saat berkomunikasi dengan Supabase.'): string {
+  if (!error) return fallback;
+  const errObj = typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const code = errObj && typeof errObj.code === 'string' ? errObj.code : '';
+  const rawMessage =
+    errObj && typeof errObj.message === 'string'
+      ? errObj.message
+      : error instanceof Error
+        ? error.message
+        : String(error);
+
+  if (rawMessage.includes('PENOLAKAN KEAMANAN')) {
+    return rawMessage;
+  }
+  if (
+    code === '42501' ||
+    code === 'PGRST301' ||
+    /row-level security|permission denied|insufficient_privilege/i.test(rawMessage)
+  ) {
+    return 'Akses ditolak oleh kebijakan keamanan database (RLS). Pastikan sesi login Supabase aktif dan peran akun Anda memiliki kewenangan untuk aksi ini.';
+  }
+  if (code === '23505' || /duplicate key/i.test(rawMessage)) {
+    return 'Data dengan identitas yang sama sudah terdaftar di database.';
+  }
+  if (code === '23503' || /foreign key/i.test(rawMessage)) {
+    return 'Referensi data terkait tidak ditemukan atau masih digunakan oleh entitas lain.';
+  }
+  if (/JWT expired|invalid jwt|AuthSessionMissingError/i.test(rawMessage)) {
+    return 'Sesi autentikasi Supabase telah berakhir. Silakan masuk kembali.';
+  }
+  if (/Failed to fetch|NetworkError|fetch failed/i.test(rawMessage)) {
+    return 'Gagal menjangkau server Supabase. Perubahan diamankan secara lokal dan dapat disinkronkan saat koneksi pulih.';
+  }
+  return rawMessage || fallback;
+}
+
+/**
  * Returns the current configuration status without exposing sensitive key contents.
  */
 export const getSupabaseConfig = () => {
   return {
     isConfigured: isSupabaseConfigured(),
     url: supabaseUrl || null,
-    hasPublishableKey: Boolean(supabasePublishableKey)
+    hasPublishableKey: Boolean(supabasePublishableKey && !hasUnsafeSecretKey)
   };
 };

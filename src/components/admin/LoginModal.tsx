@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
 import { UserAccount } from '../../types';
-import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, CheckCircle, Info } from 'lucide-react';
+import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, Loader2 } from 'lucide-react';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -27,6 +27,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [pendingUser, setPendingUser] = useState<UserAccount | null>(null);
   const [showDemoOtp, setShowDemoOtp] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!isOpen) return null;
 
@@ -34,23 +35,31 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg('');
+    setIsSubmitting(true);
 
-    const authRes = await AuthService.signIn(username, password);
-    if (authRes.success && authRes.user) {
-      onLoginSuccess(authRes.user);
-      onClose();
-      return;
+    try {
+      const authRes = await AuthService.signIn(username, password);
+      if (authRes.success && authRes.user) {
+        onLoginSuccess(authRes.user);
+        onClose();
+        return;
+      }
+
+      if (authRes.require2FA && authRes.user) {
+        setPendingUser(authRes.user);
+        setStep('2FA');
+        setOtpCode(currentGeneratedOtp);
+        return;
+      }
+
+      setErrorMsg(authRes.error || 'Autentikasi gagal. Silakan periksa kembali data Anda.');
+    } catch {
+      setErrorMsg('Terjadi kendala koneksi saat autentikasi. Silakan coba kembali.');
+    } finally {
+      setIsSubmitting(false);
     }
-
-    if (authRes.require2FA && authRes.user) {
-      setPendingUser(authRes.user);
-      setStep('2FA');
-      setOtpCode(currentGeneratedOtp);
-      return;
-    }
-
-    setErrorMsg(authRes.error || 'Autentikasi gagal. Silakan periksa kembali data Anda.');
   };
 
   const handle2FASubmit = (e: React.FormEvent) => {
@@ -151,10 +160,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <div className="pt-1">
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-1.5"
+                disabled={isSubmitting}
+                className="w-full py-2.5 px-4 rounded-lg bg-blue-900 hover:bg-blue-800 disabled:opacity-60 text-white font-semibold text-xs transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-1.5"
               >
-                <span>Masuk ke Dashboard Admin</span>
-                <span>&rarr;</span>
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Memverifikasi Sesi...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Masuk ke Dashboard Admin</span>
+                    <span>&rarr;</span>
+                  </>
+                )}
               </button>
             </div>
           </form>
