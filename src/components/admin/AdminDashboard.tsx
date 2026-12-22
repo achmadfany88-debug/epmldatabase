@@ -305,12 +305,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [migrationResult, setMigrationResult] = useState<MigrationDryRunReport | null>(null);
   const [supabaseSyncError, setSupabaseSyncError] = useState<string>('');
 
-  const notifySupabaseSyncResult = (res: { success: boolean; error?: string }) => {
+  const notifySupabaseSyncResult = (res: {
+    success: boolean;
+    error?: string;
+    source?: 'supabase' | 'local_fallback';
+  }) => {
     if (!res.success && res.error) {
       setSupabaseSyncError(res.error);
       setTimeout(() => {
         setSupabaseSyncError(prev => (prev === res.error ? '' : prev));
       }, 6500);
+      return;
+    }
+    if (res.success && res.source === 'supabase' && onHydrateFromSupabase) {
+      void onHydrateFromSupabase();
     }
   };
 
@@ -557,9 +565,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isSyncingYearlyFolders, setIsSyncingYearlyFolders] = useState(false);
   const [yearlyFolderNotice, setYearlyFolderNotice] = useState('');
 
-  // Annual Pagu Allocation State (editable)
-  const [annualPagu, setAnnualPagu] = useState<number>(() => StorageService.getAnnualPagu());
+  // Annual Pagu Allocation State (editable & synced with Supabase system_configs)
+  const [annualPagu, setAnnualPagu] = useState<number>(
+    () => landingConfig.totalPaguTahunan || StorageService.getAnnualPagu()
+  );
   const [isEditPaguModalOpen, setIsEditPaguModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof landingConfig.totalPaguTahunan === 'number' && landingConfig.totalPaguTahunan > 0) {
+      setAnnualPagu(landingConfig.totalPaguTahunan);
+    }
+  }, [landingConfig.totalPaguTahunan]);
 
   const handleSaveAnnualPagu = (newPagu: number, _catatan?: string) => {
     if (isReadOnlyRole) return;
@@ -1805,7 +1821,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onFilterKabupaten={kab => setFilterKabupaten(kab)}
               onSelectBantuan={item => onOpenDetailBantuan(item)}
               heightClass="h-[640px]"
-              enableAdminTools={true}
+              enableAdminTools={currentUser.role === 'Super Admin'}
+              currentUserRole={currentUser.role}
+              currentUserName={currentUser.namaLengkap || currentUser.username}
             />
           </div>
         )}

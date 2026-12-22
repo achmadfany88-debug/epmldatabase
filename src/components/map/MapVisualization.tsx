@@ -5,7 +5,11 @@
 
 import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import { WILAYAH_JAWA_TIMUR, WILAYAH_KERJA_KPW_JATIM, isWilayahKerjaKPwJatim } from '../../data/initialData';
-import { BantuanItem } from '../../types';
+import { BantuanItem, UserRole } from '../../types';
+import { mapRepository } from '../../services/repositories';
+import { SupabaseService } from '../../services/supabaseService';
+import { isSupabaseConfigured } from '../../utils/supabase';
+import { compressImageFile, formatFileSizeKb } from '../../utils/imageCompression';
 import {
   ZoomIn,
   ZoomOut,
@@ -33,7 +37,10 @@ import {
   Image as ImageIcon,
   Link2,
   RefreshCw,
-  Plus
+  Plus,
+  Lock,
+  Unlock,
+  ShieldCheck
 } from 'lucide-react';
 
 export interface MapVisualizationProps {
@@ -46,12 +53,14 @@ export interface MapVisualizationProps {
   initialYear?: string;
   initialQuarter?: string;
   /**
-   * When true (ONLY in Admin -> Peta Sebaran & Geo-Tagging Jatim),
-   * displays the "Pen Tool & Edit Wilayah" and "Update / Upload Map Baru" tools.
-   * When false/omitted (on the main public Dashboard), hides all editing/upload controls
-   * while still automatically linking and rendering the updated map & region boundaries.
+   * When true AND currentUserRole === 'Super Admin', displays the
+   * "Pen Tool & Edit Wilayah" and "Update / Upload Map Baru" tools.
+   * For all other roles and public visitors, all editing/upload controls are hidden
+   * and locked Supabase boundaries are rendered read-only.
    */
   enableAdminTools?: boolean;
+  currentUserRole?: UserRole;
+  currentUserName?: string;
 }
 
 export interface Point2D {
@@ -808,62 +817,173 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   showFilters = true,
   initialYear = 'ALL',
   initialQuarter = 'ALL',
-  enableAdminTools = false
+  enableAdminTools = false,
+  currentUserRole,
+  currentUserName
 }) => {
-  // 1. Load custom regions & custom base map from localStorage (shared & linked between Admin and Public Dashboard)
+  // STRICT RULE: Only Super Admin is permitted to unlock, edit, upload, or reset thematic map boundaries
+  const canEditMap = Boolean(enableAdminTools && currentUserRole === 'Super Admin');
+  const actorName = currentUserName || 'Super Admin';
+
+  // 1. Load custom regions & custom base map from localStorage first for instant render,
+  //    then immediately hydrate authoritative locked state from Supabase `map_custom_regions`.
   const [regions, setRegions] = useState<RegionVectorFeature[]>(loadSavedRegions);
   const [baseMapConfig, setBaseMapConfig] = useState<CustomBaseMapConfig>(loadSavedBaseMap);
+  const [isMapLocked, setIsMapLocked] = useState<boolean>(true);
+  const [mapLockMeta, setMapLockMeta] = useState<{ updatedBy?: string; updatedAt?: string }>({});
+  const [isSavingMapToDb, setIsSavingMapToDb] = useState<boolean>(false);
 
-  // Sync changes across components/tabs whenever Admin updates map or regions
+  const regionsRef = useRef<RegionVectorFeature[]>(regions);
+  const baseMapRef = useRef<CustomBaseMapConfig>(baseMapConfig);
+  const regionsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const baseMapSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isEditingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    regionsRef.current = regions;
+  }, [regions]);
+
+  useEffect(() => {
+    baseMapRef.current = baseMapConfig;
+  }, [baseMapConfig]);
+
+  // Sync changes across components/tabs whenever Super Admin updates map or regions
   const broadcastMapSync = useCallback(() => {
     window.dispatchEvent(new CustomEvent(MAP_SYNC_EVENT));
   }, []);
 
+  // Hydrate authoritative locked boundaries & base map from Supabase `public.map_custom_regions`
+  // Never overwrites existing saved custom regions with DEFAULT_KPW_REGIONS if DB has no custom rows yet.
+  const hydrateMapFromSupabase = useCallback(async () => {
+    if (!isSupabaseConfigured()) return;
+    if (isEditingRef.current) return;
+    try {
+      const res = await mapRepository.getCustomMapData<RegionVectorFeature, CustomBaseMapConfig>();
+      if (res.source === 'supabase' && res.data) {
+        if (Array.isArray(res.data.regions) && res.data.regions.length > 0) {
+          setRegions(res.data.regions);
+        }
+        if (res.data.baseMap && res.data.baseMap.imageUrl) {
+          setBaseMapConfig(prev => ({
+            ...DEFAULT_BASEMAP_CONFIG,
+            ...prev,
+            ...res.data!.baseMap
+          }));
+        }
+        setIsMapLocked(res.data.isLocked !== false);
+        if (res.data.updatedBy || res.data.updatedAt) {
+          setMapLockMeta({
+            updatedBy: res.data.updatedBy,
+            updatedAt: res.data.updatedAt
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[MapVisualization] Gagal memuat peta tematik dari Supabase:', err);
+    }
+  }, []);
+
   useEffect(() => {
-    const handleSync = () => {
+    void hydrateMapFromSupabase();
+
+    const handleLocalSync = () => {
+      if (isEditingRef.current) return;
       setRegions(loadSavedRegions());
       setBaseMapConfig(loadSavedBaseMap());
     };
-    window.addEventListener(MAP_SYNC_EVENT, handleSync);
-    window.addEventListener('storage', handleSync);
-    return () => {
-      window.removeEventListener(MAP_SYNC_EVENT, handleSync);
-      window.removeEventListener('storage', handleSync);
+    const handleRemoteSync = () => {
+      void hydrateMapFromSupabase();
     };
-  }, []);
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      void hydrateMapFromSupabase();
+    };
 
-  // Helper to update and persist regions
+    window.addEventListener(MAP_SYNC_EVENT, handleLocalSync);
+    window.addEventListener('storage', handleLocalSync);
+    window.addEventListener('epml-jatim-map-sync-remote', handleRemoteSync);
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    const unsubscribeRealtime = isSupabaseConfigured()
+      ? SupabaseService.subscribeToTable('map_custom_regions', () => {
+          void hydrateMapFromSupabase();
+        })
+      : () => {};
+
+    return () => {
+      window.removeEventListener(MAP_SYNC_EVENT, handleLocalSync);
+      window.removeEventListener('storage', handleLocalSync);
+      window.removeEventListener('epml-jatim-map-sync-remote', handleRemoteSync);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      unsubscribeRealtime();
+      if (regionsSyncTimerRef.current) clearTimeout(regionsSyncTimerRef.current);
+      if (baseMapSyncTimerRef.current) clearTimeout(baseMapSyncTimerRef.current);
+    };
+  }, [hydrateMapFromSupabase]);
+
+  // Helper to update and persist regions (Super Admin only -> localStorage + auto-sync Supabase)
   const saveAndSetRegions = useCallback(
     (updater: RegionVectorFeature[] | ((prev: RegionVectorFeature[]) => RegionVectorFeature[])) => {
+      if (!canEditMap) return;
       setRegions(prev => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
+        regionsRef.current = next;
         try {
           localStorage.setItem(STORAGE_KEY_CUSTOM_REGIONS, JSON.stringify(next));
           broadcastMapSync();
         } catch {
           // ignore storage quota errors
         }
+
+        if (regionsSyncTimerRef.current) {
+          clearTimeout(regionsSyncTimerRef.current);
+        }
+        regionsSyncTimerRef.current = setTimeout(() => {
+          void mapRepository.saveCustomRegions(next, actorName, currentUserRole).then(res => {
+            if (res.success && res.data) {
+              setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
+            }
+          });
+        }, 650);
+
         return next;
       });
     },
-    [broadcastMapSync]
+    [canEditMap, actorName, currentUserRole, broadcastMapSync]
   );
 
-  // Helper to update and persist base map config
+  // Helper to update and persist base map config (Super Admin only -> localStorage + auto-sync Supabase)
   const saveAndSetBaseMap = useCallback(
     (updater: CustomBaseMapConfig | ((prev: CustomBaseMapConfig) => CustomBaseMapConfig)) => {
+      if (!canEditMap) return;
       setBaseMapConfig(prev => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
+        baseMapRef.current = next;
         try {
           localStorage.setItem(STORAGE_KEY_CUSTOM_BASEMAP, JSON.stringify(next));
           broadcastMapSync();
         } catch {
           // ignore storage quota errors
         }
+
+        if (baseMapSyncTimerRef.current) {
+          clearTimeout(baseMapSyncTimerRef.current);
+        }
+        baseMapSyncTimerRef.current = setTimeout(() => {
+          void mapRepository.saveCustomBaseMap(next, actorName, currentUserRole).then(res => {
+            if (res.success && res.data) {
+              setBaseMapConfig(curr => ({ ...curr, ...res.data!.baseMap }));
+              setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
+            }
+          });
+        }, 700);
+
         return next;
       });
     },
-    [broadcastMapSync]
+    [canEditMap, actorName, currentUserRole, broadcastMapSync]
   );
 
   // Map View Mode (Thematic by default, optional Google Maps)
@@ -888,7 +1008,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   const [showQuickPills, setShowQuickPills] = useState<boolean>(true);
 
   // ============================================================================
-  // ADMIN ONLY: STUDIO PEN TOOL & UPDATE/UPLOAD MAP BARU STATES
+  // SUPER ADMIN ONLY: STUDIO PEN TOOL & UPDATE/UPLOAD MAP BARU STATES
   // ============================================================================
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [isMapUploadOpen, setIsMapUploadOpen] = useState<boolean>(false);
@@ -908,9 +1028,13 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   const [isDraggingCenterPin, setIsDraggingCenterPin] = useState<boolean>(false);
   const [editorNotice, setEditorNotice] = useState<string | null>(null);
 
-  // If enableAdminTools is false (e.g. on Public Dashboard), force editor/upload panels closed
-  const activeEditorOpen = enableAdminTools && isEditorOpen;
-  const activeMapUploadOpen = enableAdminTools && isMapUploadOpen;
+  // Strictly block editor/upload panels unless Super Admin
+  const activeEditorOpen = canEditMap && isEditorOpen;
+  const activeMapUploadOpen = canEditMap && isMapUploadOpen;
+
+  useEffect(() => {
+    isEditingRef.current = activeEditorOpen || activeMapUploadOpen;
+  }, [activeEditorOpen, activeMapUploadOpen]);
 
   // Zoom & Pan Interactive State
   const [zoom, setZoom] = useState<number>(1.0);
@@ -925,106 +1049,134 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     setEditorNotice(msg);
     setTimeout(() => {
       setEditorNotice(prev => (prev === msg ? null : prev));
-    }, 3500);
+    }, 4000);
   }, []);
 
-  // Handle uploading a new map image file (compress/optimize via canvas so it fits in localStorage and links to Dashboard)
-  const handleMapFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Explicitly save & lock thematic map changes to Supabase immediately when Super Admin finishes editing
+  const handleSaveAndLockMap = useCallback(async () => {
+    if (!canEditMap) return;
+    if (regionsSyncTimerRef.current) {
+      clearTimeout(regionsSyncTimerRef.current);
+      regionsSyncTimerRef.current = null;
+    }
+    if (baseMapSyncTimerRef.current) {
+      clearTimeout(baseMapSyncTimerRef.current);
+      baseMapSyncTimerRef.current = null;
+    }
+
+    setIsSavingMapToDb(true);
+    try {
+      const latestRegions = regionsRef.current;
+      const latestBaseMap = baseMapRef.current;
+      const regionRes = await mapRepository.saveCustomRegions(
+        latestRegions,
+        actorName,
+        currentUserRole
+      );
+
+      let baseMapError: string | undefined;
+      if (
+        latestBaseMap.imageUrl !== DEFAULT_BASE_MAP_URL ||
+        latestBaseMap.scale !== 1 ||
+        latestBaseMap.offsetX !== 0 ||
+        latestBaseMap.offsetY !== 0 ||
+        latestBaseMap.opacity !== 1
+      ) {
+        const baseRes = await mapRepository.saveCustomBaseMap(
+          latestBaseMap,
+          actorName,
+          currentUserRole
+        );
+        if (!baseRes.success) {
+          baseMapError = baseRes.error;
+        } else if (baseRes.data?.baseMap) {
+          setBaseMapConfig(prev => ({ ...prev, ...baseRes.data!.baseMap }));
+        }
+      }
+
+      setIsMapLocked(true);
+      setIsEditorOpen(false);
+      setIsMapUploadOpen(false);
+      broadcastMapSync();
+
+      if (regionRes.success && !baseMapError) {
+        setMapLockMeta({
+          updatedBy: actorName,
+          updatedAt: regionRes.data?.updatedAt || new Date().toISOString()
+        });
+        triggerNotice(
+          regionRes.source === 'supabase'
+            ? 'Batas wilayah & layout peta berhasil disimpan ke Supabase dan DIKUNCI (khusus Super Admin).'
+            : 'Batas wilayah peta disimpan lokal & dikunci (Super Admin).'
+        );
+      } else {
+        triggerNotice(
+          regionRes.error || baseMapError || 'Sebagian pengaturan peta tersimpan lokal; cek koneksi Supabase.'
+        );
+      }
+    } finally {
+      setIsSavingMapToDb(false);
+    }
+  }, [canEditMap, actorName, currentUserRole, broadcastMapSync, triggerNotice]);
+
+  // Handle uploading a new map image file (Super Admin only; auto-compressed & persisted to Supabase Storage + map_custom_regions)
+  const handleMapFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canEditMap) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsProcessingUpload(true);
-    const reader = new FileReader();
+    try {
+      const nowStr = new Date().toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
 
-    reader.onload = (ev) => {
-      const resultDataUrl = ev.target?.result as string;
-      if (!resultDataUrl) {
-        setIsProcessingUpload(false);
-        return;
-      }
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1920,
+        maxTargetBytes: 600 * 1024,
+        initialQuality: 0.86,
+        minQuality: 0.74
+      });
 
-      // If SVG, store directly
-      if (file.type === 'image/svg+xml') {
-        const nowStr = new Date().toLocaleString('id-ID', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit'
-        });
-        saveAndSetBaseMap(prev => ({
-          ...prev,
-          imageUrl: resultDataUrl,
-          fileName: file.name,
-          updatedAt: nowStr
-        }));
-        setIsProcessingUpload(false);
-        triggerNotice(`Peta baru "${file.name}" berhasil diunggah & langsung terlink ke halaman Dashboard!`);
-        return;
-      }
-
-      // Optimize raster image (PNG/JPG/WEBP) so it persists cleanly in localStorage
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 1600;
-        let targetW = img.width;
-        let targetH = img.height;
-        if (targetW > maxDim || targetH > maxDim) {
-          if (targetW > targetH) {
-            targetH = Math.round((targetH * maxDim) / targetW);
-            targetW = maxDim;
-          } else {
-            targetW = Math.round((targetW * maxDim) / targetH);
-            targetH = maxDim;
-          }
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          // Fill white background for JPEG or keep transparency for PNG
-          const isPng = file.type === 'image/png' || file.type === 'image/webp';
-          if (!isPng) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, targetW, targetH);
-          }
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-          const optimizedDataUrl = isPng
-            ? canvas.toDataURL('image/webp', 0.88)
-            : canvas.toDataURL('image/jpeg', 0.88);
-
-          const nowStr = new Date().toLocaleString('id-ID', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-          });
-
-          saveAndSetBaseMap(prev => ({
-            ...prev,
-            imageUrl: optimizedDataUrl,
-            fileName: file.name,
-            updatedAt: nowStr
-          }));
-          triggerNotice(`Peta baru "${file.name}" berhasil diupdate & langsung terlink ke Dashboard Utama!`);
-        }
-        setIsProcessingUpload(false);
-      };
-      img.onerror = () => {
-        setIsProcessingUpload(false);
+      if (!compressed.dataUrl) {
         triggerNotice('Gagal memuat file gambar peta. Pastikan format PNG, JPG, WEBP, atau SVG.');
-      };
-      img.src = resultDataUrl;
-    };
+        return;
+      }
 
-    reader.readAsDataURL(file);
-    e.target.value = '';
+      const nextBaseMap: CustomBaseMapConfig = {
+        ...baseMapRef.current,
+        imageUrl: compressed.dataUrl,
+        fileName: file.name,
+        updatedAt: nowStr
+      };
+
+      setBaseMapConfig(nextBaseMap);
+      baseMapRef.current = nextBaseMap;
+      const saved = await mapRepository.saveCustomBaseMap(nextBaseMap, actorName, currentUserRole);
+      if (saved.success && saved.data?.baseMap) {
+        setBaseMapConfig(prev => ({ ...prev, ...saved.data!.baseMap }));
+        setMapLockMeta({ updatedBy: actorName, updatedAt: saved.data.updatedAt });
+      }
+      broadcastMapSync();
+      triggerNotice(
+        compressed.wasCompressed
+          ? `Peta baru "${file.name}" dikompresi (${formatFileSizeKb(compressed.originalSizeBytes)} → ${formatFileSizeKb(compressed.compressedSizeBytes)}), tersimpan ke Supabase & terkunci!`
+          : `Peta baru "${file.name}" berhasil disimpan ke Supabase & langsung terlink ke seluruh perangkat!`
+      );
+    } catch {
+      triggerNotice('Gagal memproses file gambar peta. Pastikan format PNG, JPG, WEBP, atau SVG.');
+    } finally {
+      setIsProcessingUpload(false);
+      e.target.value = '';
+    }
   };
 
   const handleApplyCustomMapUrl = () => {
+    if (!canEditMap) return;
     const trimmed = customMapUrlInput.trim();
     if (!trimmed) return;
     const nowStr = new Date().toLocaleString('id-ID', {
@@ -1041,12 +1193,14 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       updatedAt: nowStr
     }));
     setCustomMapUrlInput('');
-    triggerNotice('URL Peta kewilayahan baru diterapkan & langsung terlink ke halaman Dashboard!');
+    triggerNotice('URL Peta kewilayahan baru diterapkan & disimpan ke Supabase!');
   };
 
-  const handleResetBaseMapToDefault = () => {
-    localStorage.removeItem(STORAGE_KEY_CUSTOM_BASEMAP);
+  const handleResetBaseMapToDefault = async () => {
+    if (!canEditMap) return;
+    await mapRepository.resetCustomBaseMap(currentUserRole);
     setBaseMapConfig(DEFAULT_BASEMAP_CONFIG);
+    baseMapRef.current = DEFAULT_BASEMAP_CONFIG;
     broadcastMapSync();
     triggerNotice('Peta dasar dikembalikan ke Peta Standar KPwBI Provinsi Jawa Timur.');
   };
@@ -1279,8 +1433,9 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     triggerNotice('Pengaturan warna diterapkan ke semua wilayah & tersinkron ke Dashboard!');
   };
 
-  // Reset single region to default
+  // Reset single region to default (Super Admin only)
   const handleResetSingleRegion = (nama: string) => {
+    if (!canEditMap) return;
     const def = DEFAULT_KPW_REGIONS.find(d => d.nama === nama);
     if (def) {
       saveAndSetRegions(prev => prev.map(r => (r.nama === nama ? { ...def } : r)));
@@ -1293,13 +1448,15 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     }
   };
 
-  // Reset all regions to default
-  const handleResetAllRegions = () => {
-    localStorage.removeItem(STORAGE_KEY_CUSTOM_REGIONS);
+  // Reset all regions to default (Super Admin only)
+  const handleResetAllRegions = async () => {
+    if (!canEditMap) return;
+    await mapRepository.resetCustomRegions(currentUserRole);
     setRegions(DEFAULT_KPW_REGIONS);
+    regionsRef.current = DEFAULT_KPW_REGIONS;
     setDraftPoints([]);
     broadcastMapSync();
-    triggerNotice('Seluruh garis wilayah & warna peta dikembalikan ke pengaturan awal.');
+    triggerNotice('Seluruh garis wilayah & warna peta dikembalikan ke pengaturan awal di Supabase.');
   };
 
   // Zoom Controls
@@ -1557,10 +1714,23 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                 <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/60">
                   {regions.length} Wilayah Terpetakan
                 </span>
-                {enableAdminTools && isCustomBaseMapActive && (
+                {canEditMap && isCustomBaseMapActive && (
                   <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200 flex items-center gap-1">
                     <Link2 className="w-3 h-3" />
                     <span>Peta Baru Terlink ke Dashboard</span>
+                  </span>
+                )}
+                {isMapLocked && (
+                  <span
+                    className="text-[10px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200/80 flex items-center gap-1"
+                    title={
+                      mapLockMeta.updatedBy
+                        ? `Batas wilayah dikunci oleh ${mapLockMeta.updatedBy} (khusus Super Admin)`
+                        : 'Batas wilayah peta dikunci permanen (hanya Super Admin yang dapat mengubah)'
+                    }
+                  >
+                    <Lock className="w-3 h-3 text-blue-900" />
+                    <span>Terkunci (Super Admin)</span>
                   </span>
                 )}
               </div>
@@ -1654,36 +1824,52 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
             )}
 
             {/* ==================================================================== */}
-            {/* ADMIN-ONLY CONTROLS (ONLY IN SUB-MENU PETA SEBARAN & GEO-TAGGING)    */}
+            {/* SUPER ADMIN-ONLY CONTROLS (LOCKED FOR ALL OTHER ROLES & VISITORS)    */}
             {/* ==================================================================== */}
-            {enableAdminTools && (
+            {canEditMap && (
               <>
                 {/* 1. UPDATE / UPLOAD PETA BARU BUTTON */}
                 <button
                   type="button"
+                  disabled={isSavingMapToDb}
                   onClick={() => {
                     setShowGoogleMaps(false);
-                    setIsMapUploadOpen(prev => !prev);
+                    if (activeMapUploadOpen) {
+                      void handleSaveAndLockMap();
+                    } else {
+                      setIsMapLocked(false);
+                      setIsMapUploadOpen(true);
+                    }
                   }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
                     activeMapUploadOpen
                       ? 'bg-indigo-700 text-white border-indigo-700 shadow-sm ring-2 ring-indigo-500/30'
                       : 'bg-indigo-50 text-indigo-950 border-indigo-200 hover:bg-indigo-100 shadow-2xs'
                   }`}
-                  title="Update atau Upload Gambar Peta Kewilayahan Baru (Langsung Terlink ke Dashboard Utama)"
+                  title="Khusus Super Admin: Update atau Upload Gambar Peta Kewilayahan Baru (Langsung Terkunci & Tersinkron ke Semua Perangkat)"
                 >
-                  <Upload className={`w-3.5 h-3.5 ${activeMapUploadOpen ? 'text-indigo-200' : 'text-indigo-700'}`} />
-                  <span>{activeMapUploadOpen ? 'Tutup Upload Map' : 'Update / Upload Map Baru'}</span>
+                  {activeMapUploadOpen ? (
+                    <Lock className="w-3.5 h-3.5 text-indigo-200" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5 text-indigo-700" />
+                  )}
+                  <span>{activeMapUploadOpen ? 'Selesai & Kunci Map' : 'Update / Upload Map Baru'}</span>
                 </button>
 
                 {/* 2. PEN TOOL & COLOR EDITOR TOGGLE BUTTON */}
                 <button
                   type="button"
+                  disabled={isSavingMapToDb}
                   onClick={() => {
                     setShowGoogleMaps(false);
-                    setIsEditorOpen(prev => !prev);
-                    if (!isEditorOpen && activeSelectedKab) {
-                      setEditorTargetNama(activeSelectedKab);
+                    if (activeEditorOpen) {
+                      void handleSaveAndLockMap();
+                    } else {
+                      setIsMapLocked(false);
+                      setIsEditorOpen(true);
+                      if (activeSelectedKab) {
+                        setEditorTargetNama(activeSelectedKab);
+                      }
                     }
                   }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
@@ -1691,10 +1877,20 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                       ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm ring-2 ring-emerald-500/30'
                       : 'bg-blue-950 text-white border-blue-950 hover:bg-blue-900 shadow-xs'
                   }`}
-                  title="Buka Studio Pen Tool untuk Redesain Garis Wilayah Kab/Kota & Edit Warna Interaktif"
+                  title="Khusus Super Admin: Buka kunci & edit garis batas wilayah Kab/Kota lalu kunci kembali permanen di Supabase"
                 >
-                  <PenTool className="w-3.5 h-3.5 text-emerald-300" />
-                  <span>{activeEditorOpen ? 'Tutup Pen Tool & Warna' : 'Pen Tool & Edit Wilayah'}</span>
+                  {activeEditorOpen ? (
+                    <Lock className="w-3.5 h-3.5 text-emerald-200" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 text-emerald-300" />
+                  )}
+                  <span>
+                    {isSavingMapToDb
+                      ? 'Menyimpan & Mengunci...'
+                      : activeEditorOpen
+                      ? 'Simpan & Kunci Peta'
+                      : 'Buka Kunci & Edit Wilayah'}
+                  </span>
                 </button>
               </>
             )}
@@ -1742,10 +1938,21 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                 </span>
               )}
 
+              <button
+                type="button"
+                disabled={isSavingMapToDb}
+                onClick={() => void handleSaveAndLockMap()}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                title="Simpan permanen ke Supabase dan langsung kunci peta agar hanya Super Admin yang dapat mengedit lagi"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{isSavingMapToDb ? 'Menyimpan...' : 'Simpan & Kunci Peta'}</span>
+              </button>
+
               {isCustomBaseMapActive && (
                 <button
                   type="button"
-                  onClick={handleResetBaseMapToDefault}
+                  onClick={() => void handleResetBaseMapToDefault()}
                   className="px-2.5 py-1.5 rounded-lg bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-800/70 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                   title="Kembalikan gambar peta ke Peta Standar KPwBI Jatim"
                 >
@@ -2075,6 +2282,17 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
 
               <button
                 type="button"
+                disabled={isSavingMapToDb}
+                onClick={() => void handleSaveAndLockMap()}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                title="Simpan seluruh garis batas wilayah ke Supabase dan langsung kunci (hanya Super Admin yang bisa membuka kembali)"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isSavingMapToDb ? 'Menyimpan...' : 'Simpan & Kunci Peta'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setActiveZoneIndex(0);
                   setIsDrawingNewZone(false);
@@ -2092,7 +2310,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                 onClick={() => {
                   setActiveZoneIndex(0);
                   setIsDrawingNewZone(false);
-                  handleResetAllRegions();
+                  void handleResetAllRegions();
                 }}
                 className="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 text-rose-200 border border-rose-800/60 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                 title="Reset seluruh 13 wilayah ke desain default"
@@ -3307,11 +3525,12 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                     )}
 
                     <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
-                      {enableAdminTools ? (
+                      {canEditMap ? (
                         <button
                           type="button"
                           onClick={() => {
                             handleSelectEditorTarget(inspectorData.nama);
+                            setIsMapLocked(false);
                             setIsEditorOpen(true);
                           }}
                           className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1 cursor-pointer"
@@ -3387,14 +3606,21 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                     </span>
                   </div>
 
-                  {enableAdminTools && (
+                  {canEditMap && (
                     <button
                       type="button"
-                      onClick={() => setIsEditorOpen(prev => !prev)}
+                      onClick={() => {
+                        if (activeEditorOpen) {
+                          void handleSaveAndLockMap();
+                        } else {
+                          setIsMapLocked(false);
+                          setIsEditorOpen(true);
+                        }
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <Sliders className="w-3 h-3 text-blue-900" />
-                      <span>{activeEditorOpen ? 'Tutup Editor' : 'Pen Tool & Warna'}</span>
+                      <span>{activeEditorOpen ? 'Simpan & Kunci' : 'Edit Wilayah (Super Admin)'}</span>
                     </button>
                   )}
                 </div>

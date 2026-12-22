@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { StorageService } from './services/storageService';
 import { AuthService } from './services/authService';
+import { SupabaseService } from './services/supabaseService';
 import { isSupabaseConfigured } from './utils/supabase';
 import {
   bantuanRepository,
@@ -119,6 +120,11 @@ export default function App() {
   } | null>(null);
   const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
 
+  const lastSyncAtRef = useRef<number>(0);
+  const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHydratingRef = useRef<boolean>(false);
+  const pendingRehydrateRef = useRef<boolean>(false);
+
   // Sync theme to HTML document element
   useEffect(() => {
     if (darkMode) {
@@ -137,9 +143,17 @@ export default function App() {
     }, 5000);
   };
 
-  // Non-destructive, RLS-compliant read hydration from Supabase (never overwrites/clears localStorage)
-  const hydrateFromSupabase = async (includeAuthenticatedTables = false) => {
+  // Authoritative, RLS-compliant hydration from Supabase that also updates local cache
+  // so every browser/device (Chrome, Edge, laptop lain) always sees 100% identical balanced data.
+  const hydrateFromSupabase = useCallback(async (includeAuthenticatedTables = false) => {
     if (!isSupabaseConfigured()) return;
+    if (isHydratingRef.current) {
+      if (includeAuthenticatedTables) {
+        pendingRehydrateRef.current = true;
+      }
+      return;
+    }
+    isHydratingRef.current = true;
     setIsSyncingSupabase(true);
     try {
       const hasLiveSession = includeAuthenticatedTables
@@ -153,23 +167,25 @@ export default function App() {
           configRepository.getPublicLandingConfig()
         ]);
 
-        if (
-          publicArticleRes.source === 'supabase' &&
-          publicArticleRes.data &&
-          publicArticleRes.data.length > 0
-        ) {
+        const cachePatch: Parameters<typeof StorageService.syncCacheFromSupabase>[0] = {};
+        if (publicArticleRes.source === 'supabase' && publicArticleRes.data) {
           setArtikelList(publicArticleRes.data);
+          cachePatch.artikel = publicArticleRes.data;
         }
         if (publicConfigRes.source === 'supabase' && publicConfigRes.data) {
           setLandingConfig(prev => ({ ...prev, ...publicConfigRes.data }));
+          cachePatch.landingConfig = publicConfigRes.data;
+        }
+        if (Object.keys(cachePatch).length > 0) {
+          StorageService.syncCacheFromSupabase(cachePatch);
         }
         return;
       }
 
-      // Authenticated Supabase session: hydrate operational tables governed by PostgreSQL RLS
+      // Authenticated Supabase session: hydrate ALL operational tables governed by PostgreSQL RLS
       const [bantuanRes, vendorRes, calendarRes, articleRes, configRes, usersRes, auditRes] =
         await Promise.all([
-          bantuanRepository.list({ page: 1, pageSize: 200 }),
+          bantuanRepository.list({ page: 1, pageSize: 500 }),
           vendorRepository.listVendors(),
           calendarRepository.listSchedules(),
           articleRepository.listAllArticles(),
@@ -178,27 +194,58 @@ export default function App() {
           auditRepository.listSystemAuditLogs(150)
         ]);
 
-      if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
-        setBantuanList(bantuanRes.data.items);
+      const cachePatch: Parameters<typeof StorageService.syncCacheFromSupabase>[0] = {};
+
+      if (bantuanRes.source === 'supabase' && bantuanRes.data) {
+        const syncedBantuan = bantuanRes.data.items;
+        cachePatch.bantuan = syncedBantuan;
+        setBantuanList(syncedBantuan);
+        setSelectedDetailBantuan(prev =>
+          prev ? syncedBantuan.find(b => b.id === prev.id) || null : null
+        );
+        setAnomalies(StorageService.detectAnomalies(syncedBantuan));
       }
-      if (vendorRes.source === 'supabase' && vendorRes.data && vendorRes.data.length > 0) {
+      if (vendorRes.source === 'supabase' && vendorRes.data) {
+        cachePatch.vendors = vendorRes.data;
         setVendorList(vendorRes.data);
       }
-      if (calendarRes.source === 'supabase' && calendarRes.data && calendarRes.data.length > 0) {
+      if (calendarRes.source === 'supabase' && calendarRes.data) {
+        cachePatch.jadwalKalender = calendarRes.data;
         setJadwalKalender(calendarRes.data);
       }
-      if (articleRes.source === 'supabase' && articleRes.data && articleRes.data.length > 0) {
+      if (articleRes.source === 'supabase' && articleRes.data) {
+        cachePatch.artikel = articleRes.data;
         setArtikelList(articleRes.data);
       }
       if (configRes.source === 'supabase' && configRes.data) {
+        cachePatch.landingConfig = configRes.data;
         setLandingConfig(prev => ({ ...prev, ...configRes.data }));
       }
-      if (usersRes.source === 'supabase' && usersRes.data && usersRes.data.length > 0) {
+      if (usersRes.source === 'supabase' && usersRes.data) {
+        cachePatch.users = usersRes.data;
         setUserAccounts(usersRes.data);
       }
-      if (auditRes.source === 'supabase' && auditRes.data && auditRes.data.length > 0) {
+      if (auditRes.source === 'supabase' && auditRes.data) {
+        cachePatch.auditLogs = auditRes.data;
         setAuditLogs(auditRes.data);
       }
+
+      // Mirror authoritative Supabase data into browser cache so local helpers/modals stay 100% aligned
+      if (Object.keys(cachePatch).length > 0) {
+        StorageService.syncCacheFromSupabase(cachePatch);
+      }
+
+      // Generate QR code previews on the authoritative synced bantuan list (never overwrites with stale local data)
+      if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
+        void StorageService.ensureAllQrCodesGenerated().then(qrHydrated => {
+          setBantuanList(qrHydrated);
+          setSelectedDetailBantuan(prev =>
+            prev ? qrHydrated.find(b => b.id === prev.id) || null : null
+          );
+        });
+      }
+
+      lastSyncAtRef.current = Date.now();
 
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         void qrRepository.flushOfflineQueue();
@@ -206,26 +253,40 @@ export default function App() {
     } catch (err) {
       console.warn('[App.hydrateFromSupabase] Gagal memuat sebagian data dari Supabase:', err);
     } finally {
+      isHydratingRef.current = false;
       setIsSyncingSupabase(false);
+      if (pendingRehydrateRef.current) {
+        pendingRehydrateRef.current = false;
+        void hydrateFromSupabase(true);
+      }
     }
-  };
+  }, []);
 
-  // Auto-generate QR codes for all initial/existing items, hydrate hero video, & subscribe to Supabase Auth
+  // Initial load & Supabase Auth session subscription (no localStorage race condition)
   useEffect(() => {
-    StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
-      setBantuanList(hydratedList);
-    });
     StorageService.hydratePersistedHeroVideo().then(hydratedConfig => {
       if (hydratedConfig) {
-        setLandingConfig(hydratedConfig);
+        setLandingConfig(prev => ({ ...prev, ...hydratedConfig }));
       }
     });
 
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
+        setBantuanList(hydratedList);
+      });
+      return;
+    }
 
     void AuthService.getCurrentUser().then(activeUser => {
-      if (activeUser) setCurrentUser(activeUser);
-      void hydrateFromSupabase(Boolean(activeUser));
+      if (activeUser) {
+        setCurrentUser(activeUser);
+        void hydrateFromSupabase(true);
+      } else {
+        StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
+          setBantuanList(hydratedList);
+        });
+        void hydrateFromSupabase(false);
+      }
     });
 
     const unsubscribeAuth = AuthService.onAuthStateChange((event, profileUser) => {
@@ -238,7 +299,7 @@ export default function App() {
       }
       if (profileUser) {
         setCurrentUser(profileUser);
-        if (event === 'SIGNED_IN') {
+        if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
           void hydrateFromSupabase(true);
         }
       }
@@ -247,7 +308,91 @@ export default function App() {
     return () => {
       unsubscribeAuth();
     };
-  }, []);
+  }, [hydrateFromSupabase]);
+
+  // Live Multi-Tab & Multi-Device Sync: Supabase Realtime + Cross-Tab Storage Event + Focus / Visibility auto-refresh
+  useEffect(() => {
+    const syncStateFromLocalCache = () => {
+      const latestBantuan = StorageService.getBantuanList();
+      setBantuanList(latestBantuan);
+      setSelectedDetailBantuan(prev =>
+        prev ? latestBantuan.find(b => b.id === prev.id) || null : null
+      );
+      setVendorList(StorageService.getVendors());
+      setArtikelList(StorageService.getArtikelList());
+      setJadwalKalender(StorageService.getJadwalKalender());
+      setLandingConfig(prev => ({ ...prev, ...StorageService.getLandingConfig() }));
+      setAuditLogs(StorageService.getAuditLogs());
+      setUserAccounts(StorageService.getUsers());
+      setAnomalies(StorageService.detectAnomalies(latestBantuan));
+    };
+
+    const handleCrossTabStorage = (ev: StorageEvent) => {
+      if (!ev.key) return;
+      if (ev.key.startsWith('bi_epml_') || ev.key.startsWith('epml_')) {
+        syncStateFromLocalCache();
+      }
+    };
+
+    window.addEventListener('storage', handleCrossTabStorage);
+
+    if (!isSupabaseConfigured()) {
+      return () => {
+        window.removeEventListener('storage', handleCrossTabStorage);
+      };
+    }
+
+    const scheduleDebouncedHydration = () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+      }
+      realtimeDebounceRef.current = setTimeout(() => {
+        void hydrateFromSupabase(Boolean(currentUser));
+      }, 600);
+    };
+
+    const realtimeTables = currentUser
+      ? [
+          'bantuan',
+          'bantuan_items',
+          'bantuan_unit_satuan',
+          'vendors',
+          'jadwal_survei_monitoring',
+          'artikel_berita',
+          'system_configs',
+          'map_custom_regions'
+        ]
+      : ['artikel_berita', 'system_configs', 'map_custom_regions'];
+
+    const unsubscribers = realtimeTables.map(table =>
+      SupabaseService.subscribeToTable(table, () => {
+        if (table === 'map_custom_regions') {
+          window.dispatchEvent(new CustomEvent('epml-jatim-map-sync-remote'));
+          return;
+        }
+        scheduleDebouncedHydration();
+      })
+    );
+
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSyncAtRef.current < 4000) return;
+      void hydrateFromSupabase(Boolean(currentUser));
+    };
+
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+
+    return () => {
+      if (realtimeDebounceRef.current) {
+        clearTimeout(realtimeDebounceRef.current);
+      }
+      unsubscribers.forEach(unsub => unsub());
+      window.removeEventListener('storage', handleCrossTabStorage);
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+    };
+  }, [currentUser, hydrateFromSupabase]);
 
   const toggleDarkMode = () => {
     setDarkMode(prev => !prev);
@@ -259,39 +404,48 @@ export default function App() {
     setSelectedDetailBantuan(prev =>
       prev ? latestBantuan.find(b => b.id === prev.id) || null : null
     );
-    StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
-      setBantuanList(hydratedList);
-      setSelectedDetailBantuan(prev =>
-        prev ? hydratedList.find(b => b.id === prev.id) || null : null
-      );
-    });
     setVendorList(StorageService.getVendors());
     setArtikelList(StorageService.getArtikelList());
     setJadwalKalender(StorageService.getJadwalKalender());
     const latestLanding = StorageService.getLandingConfig();
     setLandingConfig(latestLanding);
-    StorageService.hydratePersistedHeroVideo().then(hydratedConfig => {
-      if (hydratedConfig) {
-        setLandingConfig(hydratedConfig);
-      }
-    });
     setAuditLogs(StorageService.getAuditLogs());
     const updatedUsers = StorageService.getUsers();
     setUserAccounts(updatedUsers);
     setCurrentUser(prev => {
       if (!prev) return null;
-      const synced = updatedUsers.find(u => u.id === prev.id || u.username.toLowerCase() === prev.username.toLowerCase());
+      const synced = updatedUsers.find(
+        u => u.id === prev.id || u.username.toLowerCase() === prev.username.toLowerCase()
+      );
       return synced || prev;
     });
-    setAnomalies(StorageService.detectAnomalies());
+    setAnomalies(StorageService.detectAnomalies(latestBantuan));
+
+    if (isSupabaseConfigured()) {
+      void AuthService.hasActiveSupabaseSession().then(active => {
+        if (active) {
+          void hydrateFromSupabase(true);
+        }
+      });
+    } else {
+      StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
+        setBantuanList(hydratedList);
+        setSelectedDetailBantuan(prev =>
+          prev ? hydratedList.find(b => b.id === prev.id) || null : null
+        );
+      });
+    }
   };
 
   // Login handler
   const handleLoginSuccess = (user: UserAccount) => {
     setCurrentUser(user);
     setCurrentView('admin');
-    handleRefreshData();
-    void hydrateFromSupabase(true);
+    if (isSupabaseConfigured()) {
+      void hydrateFromSupabase(true);
+    } else {
+      handleRefreshData();
+    }
     showPushToast(`Selamat datang, ${user.namaLengkap}! Akses Administrator EPML aktif.`);
   };
 
@@ -311,20 +465,24 @@ export default function App() {
       currentUser?.namaLengkap || 'Admin',
       currentUser?.role
     );
-    handleRefreshData();
+    if (saveRes.source === 'supabase') {
+      await hydrateFromSupabase(true);
+    } else {
+      handleRefreshData();
+    }
     if (!saveRes.success && saveRes.error) {
       showPushToast(`Tersimpan lokal, namun sinkronisasi Supabase tertunda: ${saveRes.error}`, 'error');
       return;
     }
     showPushToast(
       isNew
-        ? `Entri baru bantuan ${item.id} berhasil ditambahkan!`
-        : `Data bantuan ${item.id} (${item.namaPenerima}) berhasil diperbarui.`
+        ? `Entri baru bantuan ${item.id} berhasil ditambahkan & tersinkron ke Supabase!`
+        : `Data bantuan ${item.id} (${item.namaPenerima}) berhasil diperbarui & tersinkron ke Supabase.`
     );
   };
 
   // Update physical condition via QR scanner
-  const handleUpdateKondisiViaQr = (
+  const handleUpdateKondisiViaQr = async (
     id: string,
     kondisi: BantuanItem['statusKondisiFisik'],
     catatan: string,
@@ -332,22 +490,34 @@ export default function App() {
     kondisiPerItem?: KondisiItemBarang[],
     actorOverride?: string
   ) => {
+    const actor = actorOverride || currentUser?.namaLengkap || 'PIC Lapangan';
     const updated = StorageService.updateKondisiFisikViaQR(
       id,
       kondisi,
       catatan,
       fotoUrl,
-      actorOverride || currentUser?.namaLengkap || 'PIC Lapangan',
+      actor,
       kondisiPerItem
     );
     if (updated) {
-      handleRefreshData();
-      showPushToast(`Pembaruan kondisi fisik ${id} (${kondisi}) via QR Informasi berhasil disimpan & diaudit.`);
+      const saveRes = await bantuanRepository.save(updated, actor, currentUser?.role);
+      if (saveRes.source === 'supabase') {
+        await hydrateFromSupabase(true);
+      } else {
+        handleRefreshData();
+      }
+      if (!saveRes.success && saveRes.error) {
+        showPushToast(`Tersimpan lokal, sinkronisasi Supabase tertunda: ${saveRes.error}`, 'error');
+      } else {
+        showPushToast(
+          `Pembaruan kondisi fisik ${id} (${kondisi}) via QR Informasi berhasil disimpan & tersinkron ke Supabase.`
+        );
+      }
 
       // If a new monitoring photo was uploaded and Google Drive is connected, sync it into EPML {tahun}/{namaPenerima}
       if (fotoUrl) {
         syncRecipientPhotosToGoogleDrive(updated, undefined, false)
-          .then(async (driveRes) => {
+          .then(async driveRes => {
             if (driveRes.synced) {
               await bantuanRepository.save(
                 {
@@ -358,12 +528,12 @@ export default function App() {
                   driveRecipientFolderName: driveRes.recipientFolderName,
                   driveRecipientFolderUrl: driveRes.recipientFolderUrl,
                   driveUploadedPhotoMap: driveRes.uploadedPhotoMap,
-                  driveLastSyncedAt: new Date().toLocaleString('id-ID'),
+                  driveLastSyncedAt: new Date().toLocaleString('id-ID')
                 },
-                actorOverride || currentUser?.namaLengkap || 'PIC Lapangan',
+                actor,
                 currentUser?.role
               );
-              handleRefreshData();
+              await hydrateFromSupabase(true);
             }
           })
           .catch(() => {
@@ -527,27 +697,33 @@ export default function App() {
             onSaveJadwal={item => {
               void calendarRepository
                 .saveSchedule(item, currentUser?.namaLengkap || 'PIC Lapangan', currentUser?.role)
-                .then(res => {
+                .then(async res => {
                   if (!res.success && res.error) {
                     showPushToast(`Jadwal tersimpan lokal, namun Supabase menolak: ${res.error}`, 'error');
+                    handleRefreshData();
+                  } else if (res.source === 'supabase') {
+                    await hydrateFromSupabase(true);
+                  } else {
+                    handleRefreshData();
                   }
                 });
-              const updated = StorageService.getJadwalKalender();
-              setJadwalKalender(updated);
-              handleRefreshData();
+              setJadwalKalender(StorageService.getJadwalKalender());
               showPushToast(`Jadwal kalender "${item.jenisKegiatan} - ${item.namaPenerima}" berhasil disimpan.`);
             }}
             onDeleteJadwal={id => {
               void calendarRepository
                 .deleteScheduleById(id, currentUser?.namaLengkap || 'Admin')
-                .then(res => {
+                .then(async res => {
                   if (!res.success && res.error) {
                     showPushToast(`Dihapus lokal, namun sinkronisasi Supabase gagal: ${res.error}`, 'error');
+                    handleRefreshData();
+                  } else if (res.source === 'supabase') {
+                    await hydrateFromSupabase(true);
+                  } else {
+                    handleRefreshData();
                   }
                 });
-              const updated = StorageService.getJadwalKalender();
-              setJadwalKalender(updated);
-              handleRefreshData();
+              setJadwalKalender(StorageService.getJadwalKalender());
               showPushToast('Jadwal kalender berhasil dihapus.');
             }}
             onBackFromFullPage={() => {

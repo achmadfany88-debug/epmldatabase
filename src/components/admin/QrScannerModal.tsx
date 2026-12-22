@@ -13,6 +13,7 @@ import {
 } from '../../types';
 import { StorageService } from '../../services/storageService';
 import { qrRepository, mediaRepository } from '../../services/repositories';
+import { compressImageFile } from '../../utils/imageCompression';
 import {
   X,
   QrCode,
@@ -594,6 +595,20 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       });
       setFotoBukti(uploaded.url);
     } catch {
+      try {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1600,
+          maxTargetBytes: 420 * 1024,
+          initialQuality: 0.85,
+          minQuality: 0.72
+        });
+        if (compressed.dataUrl) {
+          setFotoBukti(compressed.dataUrl);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {

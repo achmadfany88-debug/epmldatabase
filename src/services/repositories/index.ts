@@ -4,6 +4,7 @@
  */
 
 import { supabase, isSupabaseConfigured, formatSupabaseError } from '../../utils/supabase';
+import { compressImageFile, compressDataUrl } from '../../utils/imageCompression';
 import { StorageService } from '../storageService';
 import { EPML_STORAGE_BUCKET } from '../supabaseService';
 import { deterministicUuidFromLegacyKey } from '../migrationService';
@@ -220,7 +221,7 @@ export const bantuanRepository = {
     search?: string;
   }): Promise<RepositoryResult<PaginatedResult<BantuanItem>>> {
     const page = Math.max(1, params?.page || 1);
-    const pageSize = Math.min(200, Math.max(1, params?.pageSize || 100));
+    const pageSize = Math.min(1000, Math.max(1, params?.pageSize || 500));
 
     if (isSupabaseConfigured()) {
       try {
@@ -248,7 +249,19 @@ export const bantuanRepository = {
         const to = from + pageSize - 1;
         const { data, error, count } = await query.range(from, to);
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
+          if (data.length === 0) {
+            return {
+              success: true,
+              source: 'supabase',
+              data: {
+                items: [],
+                total: 0,
+                page,
+                pageSize
+              }
+            };
+          }
           const localAll = StorageService.getBantuanList();
           const localMap = new Map(localAll.map(item => [item.id, item]));
           const bantuanUuids = data.map((r: Record<string, any>) => r.id).filter(Boolean);
@@ -637,6 +650,52 @@ export const bantuanRepository = {
               }
             }
           } else {
+            // Preserve existing child DB UUIDs so updating an existing bantuan never causes FK violations
+            const [{ data: existingItems }, { data: existingUnits }, { data: existingAliases }] =
+              await Promise.all([
+                supabase
+                  .from('bantuan_items')
+                  .select('id, legacy_id, unit_index')
+                  .eq('bantuan_id', bantuanUuid),
+                supabase
+                  .from('bantuan_unit_satuan')
+                  .select('id, kode_qr_unit, global_unit_index')
+                  .eq('bantuan_id', bantuanUuid),
+                supabase
+                  .from('unit_qr_aliases')
+                  .select('id, qr_code')
+                  .eq('bantuan_id', bantuanUuid)
+              ]);
+
+            const existingItemByLegacy = new Map<string, string>();
+            const existingItemByIdx = new Map<number, string>();
+            for (const row of (existingItems || []) as Array<{
+              id: string;
+              legacy_id?: string | null;
+              unit_index: number;
+            }>) {
+              if (row.legacy_id) existingItemByLegacy.set(row.legacy_id, row.id);
+              existingItemByIdx.set(Number(row.unit_index), row.id);
+            }
+
+            const existingUnitByQr = new Map<string, string>();
+            const existingUnitByGlobalIdx = new Map<number, string>();
+            for (const row of (existingUnits || []) as Array<{
+              id: string;
+              kode_qr_unit: string;
+              global_unit_index: number;
+            }>) {
+              existingUnitByQr.set(row.kode_qr_unit, row.id);
+              existingUnitByGlobalIdx.set(Number(row.global_unit_index), row.id);
+            }
+
+            const existingAliasByCode = new Map<string, string>(
+              ((existingAliases || []) as Array<{ id: string; qr_code: string }>).map(row => [
+                row.qr_code,
+                row.id
+              ])
+            );
+
             const itemRows: Record<string, unknown>[] = [];
             const unitRows: Record<string, unknown>[] = [];
             const aliasRows: Record<string, unknown>[] = [];
@@ -644,15 +703,17 @@ export const bantuanRepository = {
             catalogItems.forEach((catItem, itemIdx) => {
               const legacyItemId =
                 catItem.itemId || `${item.id}-ITM-${String(itemIdx + 1).padStart(2, '0')}`;
-              const itemUuid = deterministicUuidFromLegacyKey(
-                'bantuan_item',
-                `${item.id}::${legacyItemId}`
-              );
+              const unitIndex = itemIdx + 1;
+              const itemUuid =
+                existingItemByLegacy.get(legacyItemId) ||
+                existingItemByIdx.get(unitIndex) ||
+                deterministicUuidFromLegacyKey('bantuan_item', `${item.id}::${legacyItemId}`);
+
               itemRows.push({
                 id: itemUuid,
                 legacy_id: legacyItemId,
                 bantuan_id: bantuanUuid,
-                unit_index: itemIdx + 1,
+                unit_index: unitIndex,
                 nama_barang: catItem.namaBarang,
                 jenis_barang: catItem.jenisBarang || null,
                 spesifikasi: catItem.spesifikasi || null,
@@ -667,13 +728,16 @@ export const bantuanRepository = {
               });
 
               for (const unit of catItem.rincianUnit || []) {
+                const globalUnitIdx = Math.max(1, unit.globalUnitIndex || 1);
                 const kodeUnit = (
-                  unit.kodeQrUnit ||
-                  `${item.id}-U${String(unit.globalUnitIndex).padStart(2, '0')}`
+                  unit.kodeQrUnit || `${item.id}-U${String(globalUnitIdx).padStart(2, '0')}`
                 )
                   .trim()
                   .toUpperCase();
-                const unitUuid = deterministicUuidFromLegacyKey('unit_satuan', kodeUnit);
+                const unitUuid =
+                  existingUnitByQr.get(kodeUnit) ||
+                  existingUnitByGlobalIdx.get(globalUnitIdx) ||
+                  deterministicUuidFromLegacyKey('unit_satuan', kodeUnit);
 
                 unitRows.push({
                   id: unitUuid,
@@ -681,7 +745,7 @@ export const bantuanRepository = {
                   bantuan_id: bantuanUuid,
                   item_id: itemUuid,
                   unit_number: Math.max(1, unit.unitNumber || 1),
-                  global_unit_index: Math.max(1, unit.globalUnitIndex || 1),
+                  global_unit_index: globalUnitIdx,
                   kode_qr_unit: kodeUnit,
                   nama_unit: unit.namaUnit || catItem.namaBarang,
                   kondisi: unit.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
@@ -690,7 +754,9 @@ export const bantuanRepository = {
                 });
 
                 aliasRows.push({
-                  id: deterministicUuidFromLegacyKey('qr_alias', kodeUnit),
+                  id:
+                    existingAliasByCode.get(kodeUnit) ||
+                    deterministicUuidFromLegacyKey('qr_alias', kodeUnit),
                   qr_code: kodeUnit,
                   unit_id: unitUuid,
                   bantuan_id: bantuanUuid,
@@ -704,7 +770,7 @@ export const bantuanRepository = {
             if (itemRows.length > 0) {
               const { error: itemErr } = await supabase
                 .from('bantuan_items')
-                .upsert(itemRows, { onConflict: 'legacy_id' });
+                .upsert(itemRows, { onConflict: 'id' });
               if (itemErr) {
                 console.warn('[bantuanRepository.save] bantuan_items sync warning:', itemErr.message);
               }
@@ -712,7 +778,7 @@ export const bantuanRepository = {
             if (unitRows.length > 0) {
               const { error: unitErr } = await supabase
                 .from('bantuan_unit_satuan')
-                .upsert(unitRows, { onConflict: 'kode_qr_unit' });
+                .upsert(unitRows, { onConflict: 'id' });
               if (unitErr) {
                 console.warn('[bantuanRepository.save] bantuan_unit_satuan sync warning:', unitErr.message);
               }
@@ -725,6 +791,165 @@ export const bantuanRepository = {
                 console.warn('[bantuanRepository.save] unit_qr_aliases sync warning:', aliasErr.message);
               }
             }
+          }
+
+          // Sync any local Base64 data-URL photos to Supabase Storage `epml-evidence` so other browsers see them
+          try {
+            const safeLegacyId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const photoBuckets: Array<{ kategori: EpmlKategoriMedia; urls: string[] }> = [
+              {
+                kategori: 'FOTO_PENERIMA',
+                urls: item.fotoPenerimaList?.length
+                  ? item.fotoPenerimaList
+                  : item.fotoPenerimaUrl
+                    ? [item.fotoPenerimaUrl]
+                    : []
+              },
+              {
+                kategori: 'BUKTI_PENYALURAN_VENDOR',
+                urls: item.buktiPenyaluranVendorList?.length
+                  ? item.buktiPenyaluranVendorList
+                  : item.buktiPenyaluranVendorUrl
+                    ? [item.buktiPenyaluranVendorUrl]
+                    : []
+              },
+              {
+                kategori: 'BUKTI_SERAH_TERIMA_BAST',
+                urls: item.buktiSerahTerimaBastList?.length
+                  ? item.buktiSerahTerimaBastList
+                  : item.buktiSerahTerimaBastUrl
+                    ? [item.buktiSerahTerimaBastUrl]
+                    : []
+              },
+              {
+                kategori: 'FOTO_MONITORING',
+                urls: item.fotoMonitoringList?.length
+                  ? item.fotoMonitoringList
+                  : item.fotoMonitoringUrl
+                    ? [item.fotoMonitoringUrl]
+                    : []
+              }
+            ];
+
+            for (const bucket of photoBuckets) {
+              const limited = bucket.urls.slice(0, 7);
+              for (let i = 0; i < limited.length; i++) {
+                const rawUrl = limited[i];
+                if (!rawUrl) continue;
+                const urutan = i + 1;
+
+                // Case A: Already uploaded to Supabase Storage `epml-evidence` (e.g. via MultiPhotoUploader before saving a new bantuan)
+                const storageUrlMatch = rawUrl.match(
+                  /\/storage\/v1\/object\/(?:sign|public|authenticated)\/epml-evidence\/([^?]+)/i
+                );
+                if (storageUrlMatch && storageUrlMatch[1]) {
+                  const existingPath = decodeURIComponent(storageUrlMatch[1]);
+                  let resolvedMediaId: string | null = null;
+                  const { data: existingAsset } = await supabase
+                    .from('media_assets')
+                    .select('id')
+                    .eq('storage_path', existingPath)
+                    .maybeSingle();
+
+                  if (existingAsset?.id) {
+                    resolvedMediaId = existingAsset.id;
+                  } else {
+                    const fallbackMediaUuid = deterministicUuidFromLegacyKey('media_asset', existingPath);
+                    const { data: insertedAsset } = await supabase
+                      .from('media_assets')
+                      .upsert(
+                        {
+                          id: fallbackMediaUuid,
+                          storage_bucket: EPML_STORAGE_BUCKET,
+                          storage_path: existingPath,
+                          mime_type: existingPath.toLowerCase().endsWith('.webp')
+                            ? 'image/webp'
+                            : existingPath.toLowerCase().endsWith('.png')
+                              ? 'image/png'
+                              : 'image/jpeg',
+                          archive_status: item.driveRecipientFolderId
+                            ? 'ARCHIVED_TO_DRIVE'
+                            : 'PENDING_DRIVE_SYNC'
+                        },
+                        { onConflict: 'id' }
+                      )
+                      .select('id')
+                      .maybeSingle();
+                    resolvedMediaId = insertedAsset?.id || fallbackMediaUuid;
+                  }
+
+                  if (resolvedMediaId) {
+                    const linkUuid = deterministicUuidFromLegacyKey(
+                      'bantuan_media',
+                      `${bantuanUuid}::${existingPath}`
+                    );
+                    await supabase.from('bantuan_media').upsert(
+                      {
+                        id: linkUuid,
+                        bantuan_id: bantuanUuid,
+                        media_id: resolvedMediaId,
+                        kategori_media: bucket.kategori,
+                        urutan
+                      },
+                      { onConflict: 'id' }
+                    );
+                  }
+                  continue;
+                }
+
+                // Case B: Base64 data URL -> compress cleanly & upload to Supabase Storage `epml-evidence`
+                if (!rawUrl.startsWith('data:')) continue;
+                const compressed = await compressDataUrl(rawUrl, `${bucket.kategori}_${urutan}`, {
+                  maxDimension: 1600,
+                  maxTargetBytes: 420 * 1024,
+                  initialQuality: 0.85,
+                  minQuality: 0.72
+                });
+                if (!compressed) continue;
+                const mimeType = compressed.mimeType || 'image/jpeg';
+                const ext = compressed.ext || 'jpg';
+                const blob = compressed.blob;
+                const storagePath = `live/${safeLegacyId}/${bucket.kategori}_${urutan}.${ext}`;
+                const mediaUuid = deterministicUuidFromLegacyKey('media_asset', storagePath);
+                const linkUuid = deterministicUuidFromLegacyKey(
+                  'bantuan_media',
+                  `${bantuanUuid}::${storagePath}`
+                );
+
+                const { error: upErr } = await supabase.storage
+                  .from(EPML_STORAGE_BUCKET)
+                  .upload(storagePath, blob, { contentType: mimeType, upsert: true });
+                if (upErr) continue;
+
+                const { error: assetErr } = await supabase.from('media_assets').upsert(
+                  {
+                    id: mediaUuid,
+                    storage_bucket: EPML_STORAGE_BUCKET,
+                    storage_path: storagePath,
+                    mime_type: mimeType,
+                    file_size_bytes: blob.size,
+                    archive_status: item.driveRecipientFolderId
+                      ? 'ARCHIVED_TO_DRIVE'
+                      : 'PENDING_DRIVE_SYNC'
+                  },
+                  { onConflict: 'id' }
+                );
+                if (!assetErr) {
+                  await supabase.from('bantuan_media').upsert(
+                    {
+                      id: linkUuid,
+                      bantuan_id: bantuanUuid,
+                      media_id: mediaUuid,
+                      kategori_media: bucket.kategori,
+                      urutan
+                    },
+                    { onConflict: 'id' }
+                  );
+                }
+              }
+            }
+          } catch (mediaSyncErr) {
+            console.warn('[bantuanRepository.save] Photo storage sync warning:', mediaSyncErr);
           }
 
           return { success: true, data: item, source: 'supabase' };
@@ -1167,7 +1392,7 @@ export const vendorRepository = {
           .eq('is_active', true)
           .order('nama_vendor', { ascending: true });
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           const localMap = new Map(localVendors.map(v => [v.id, v]));
           return {
             success: true,
@@ -1285,7 +1510,7 @@ export const calendarRepository = {
           )
           .order('tanggal', { ascending: true });
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           return {
             success: true,
             source: 'supabase',
@@ -1485,8 +1710,17 @@ export const mediaRepository = {
     driveFileId?: string;
     driveWebViewLink?: string;
   }): Promise<RepositoryResult<MediaAssetRecord>> {
+    // Automatically compress raster images before saving to Supabase Storage while keeping sharp normal quality
+    const compressed = await compressImageFile(params.file, {
+      maxDimension: 1920,
+      maxTargetBytes: 450 * 1024,
+      initialQuality: 0.85,
+      minQuality: 0.72
+    });
+    const uploadFile = compressed.file;
+
     const safeBantuanId = (params.bantuanLegacyId || 'GENERAL').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const safeName = params.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const storagePath = `${safeBantuanId}/${params.unitKode || 'general'}/${Date.now()}_${safeName}`;
     const kategoriMedia: EpmlKategoriMedia = params.kategoriMedia || 'FOTO_MONITORING';
 
@@ -1494,9 +1728,9 @@ export const mediaRepository = {
       id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       storageBucket: EPML_STORAGE_BUCKET,
       storagePath,
-      fileName: params.file.name,
-      mimeType: params.file.type || 'image/jpeg',
-      sizeBytes: params.file.size,
+      fileName: uploadFile.name,
+      mimeType: compressed.mimeType || uploadFile.type || 'image/jpeg',
+      sizeBytes: compressed.compressedSizeBytes || uploadFile.size,
       archiveStatus: params.driveFileId ? 'ARCHIVED_TO_DRIVE' : 'PENDING_DRIVE_SYNC',
       driveFileId: params.driveFileId,
       driveWebViewLink: params.driveWebViewLink,
@@ -1507,7 +1741,7 @@ export const mediaRepository = {
       try {
         const { error: uploadErr } = await supabase.storage
           .from(EPML_STORAGE_BUCKET)
-          .upload(storagePath, params.file, {
+          .upload(storagePath, uploadFile, {
             cacheControl: '3600',
             contentType: record.mimeType,
             upsert: false
@@ -1567,8 +1801,8 @@ export const mediaRepository = {
   },
 
   /**
-   * High-level helper for UI components: uploads image to Supabase Storage `epml-evidence`
-   * when configured and returns a ready-to-render URL (Signed URL from Supabase, or DataURL fallback).
+   * High-level helper for UI components: compresses & uploads image to Supabase Storage `epml-evidence`
+   * when configured and returns a ready-to-render URL (Signed URL from Supabase, or compressed DataURL fallback).
    */
   async uploadImageForUi(params: {
     file: File;
@@ -1576,22 +1810,42 @@ export const mediaRepository = {
     kategoriMedia: EpmlKategoriMedia;
     unitKode?: string;
     urutan?: number;
-  }): Promise<{ url: string; source: 'supabase' | 'local_fallback'; storagePath?: string }> {
+  }): Promise<{
+    url: string;
+    source: 'supabase' | 'local_fallback';
+    storagePath?: string;
+    originalSizeBytes?: number;
+    compressedSizeBytes?: number;
+  }> {
+    const compressed = await compressImageFile(params.file, {
+      maxDimension: 1920,
+      maxTargetBytes: 450 * 1024,
+      initialQuality: 0.85,
+      minQuality: 0.72
+    });
+
     if (isSupabaseConfigured()) {
-      const uploaded = await this.uploadEvidence(params);
+      const uploaded = await this.uploadEvidence({
+        ...params,
+        file: compressed.file
+      });
       if (uploaded.source === 'supabase' && uploaded.data?.signedUrl) {
         return {
           url: uploaded.data.signedUrl,
           source: 'supabase',
-          storagePath: uploaded.data.storagePath
+          storagePath: uploaded.data.storagePath,
+          originalSizeBytes: compressed.originalSizeBytes,
+          compressedSizeBytes: compressed.compressedSizeBytes
         };
       }
     }
 
-    const dataUrl = await readFileAsDataUrl(params.file);
+    const dataUrl = compressed.dataUrl || (await readFileAsDataUrl(compressed.file));
     return {
       url: dataUrl,
-      source: 'local_fallback'
+      source: 'local_fallback',
+      originalSizeBytes: compressed.originalSizeBytes,
+      compressedSizeBytes: compressed.compressedSizeBytes
     };
   },
 
@@ -1631,7 +1885,7 @@ export const articleRepository = {
           .eq('status_publikasi', 'Published')
           .order('created_at', { ascending: false });
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           return {
             success: true,
             source: 'supabase',
@@ -1670,7 +1924,7 @@ export const articleRepository = {
           )
           .order('created_at', { ascending: false });
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           return {
             success: true,
             source: 'supabase',
@@ -1968,7 +2222,7 @@ export const auditRepository = {
           .order('created_at', { ascending: false })
           .limit(Math.min(500, Math.max(1, limit)));
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           return {
             success: true,
             source: 'supabase',
@@ -2020,7 +2274,7 @@ export const userRepository = {
           )
           .order('created_at', { ascending: false });
 
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data)) {
           return {
             success: true,
             source: 'supabase',
@@ -2206,3 +2460,445 @@ export const userRepository = {
     return { success: true, data: true, source: 'local_fallback' };
   }
 };
+
+// =============================================================================
+// 12. THEMATIC MAP REPOSITORY (Aligned with 0001 `map_custom_regions`)
+// =============================================================================
+// Persists Super Admin thematic map region boundaries & custom base map to Supabase
+// so boundaries stay 100% locked and identical across all tabs, browsers, and devices.
+
+export const MAP_LEGACY_ID_REGIONS = 'EPML_JATIM_CUSTOM_REGIONS_V2';
+export const MAP_LEGACY_ID_BASEMAP = 'EPML_JATIM_CUSTOM_BASEMAP_V1';
+export const MAP_STORAGE_KEY_REGIONS = 'epml_jatim_custom_map_regions_v2';
+export const MAP_STORAGE_KEY_BASEMAP = 'epml_jatim_custom_basemap_v1';
+
+export interface PersistedMapState<TRegion = any, TBaseMap = any> {
+  regions: TRegion[] | null;
+  baseMap: (TBaseMap & { storagePath?: string }) | null;
+  isLocked: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export const mapRepository = {
+  /**
+   * Fetches locked custom thematic map boundaries and base map configuration from Supabase
+   * `public.map_custom_regions` (read-accessible to authenticated users and anon when granted).
+   */
+  async getCustomMapData<TRegion = any, TBaseMap = any>(): Promise<
+    RepositoryResult<PersistedMapState<TRegion, TBaseMap>>
+  > {
+    let localRegions: TRegion[] | null = null;
+    let localBaseMap: (TBaseMap & { storagePath?: string }) | null = null;
+
+    try {
+      const rawR = localStorage.getItem(MAP_STORAGE_KEY_REGIONS);
+      if (rawR) {
+        const parsed = JSON.parse(rawR);
+        if (Array.isArray(parsed) && parsed.length > 0) localRegions = parsed;
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+
+    try {
+      const rawB = localStorage.getItem(MAP_STORAGE_KEY_BASEMAP);
+      if (rawB) {
+        const parsed = JSON.parse(rawB);
+        if (parsed && typeof parsed.imageUrl === 'string' && parsed.imageUrl.trim() !== '') {
+          localBaseMap = parsed;
+        }
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('map_custom_regions')
+          .select('id, legacy_id, nama_region, feature_payload, updated_at')
+          .in('legacy_id', [MAP_LEGACY_ID_REGIONS, MAP_LEGACY_ID_BASEMAP]);
+
+        if (!error && Array.isArray(data)) {
+          const regionRow = data.find((r: any) => r.legacy_id === MAP_LEGACY_ID_REGIONS);
+          const baseMapRow = data.find((r: any) => r.legacy_id === MAP_LEGACY_ID_BASEMAP);
+
+          let remoteRegions: TRegion[] | null = null;
+          let remoteBaseMap: (TBaseMap & { storagePath?: string }) | null = null;
+          let isLocked = true;
+          let updatedBy: string | undefined;
+          let updatedAt: string | undefined;
+
+          if (regionRow?.feature_payload) {
+            const payload = regionRow.feature_payload as Record<string, any>;
+            if (Array.isArray(payload.regions) && payload.regions.length > 0) {
+              remoteRegions = payload.regions as TRegion[];
+            }
+            if (typeof payload.isLocked === 'boolean') isLocked = payload.isLocked;
+            if (payload.updatedBy) updatedBy = String(payload.updatedBy);
+            updatedAt = String(payload.updatedAt || regionRow.updated_at || '');
+          }
+
+          if (baseMapRow?.feature_payload) {
+            const payload = baseMapRow.feature_payload as Record<string, any>;
+            if (payload.baseMap && typeof payload.baseMap === 'object') {
+              const bm = { ...payload.baseMap } as Record<string, any>;
+              // Refresh signed URL from Storage if base map image was uploaded to `epml-evidence`
+              if (bm.storagePath) {
+                const freshUrl = await mediaRepository.createSignedViewUrl(
+                  String(bm.storagePath),
+                  60 * 60 * 24 * 7
+                );
+                if (freshUrl) {
+                  bm.imageUrl = freshUrl;
+                }
+              }
+              if (typeof bm.imageUrl === 'string' && bm.imageUrl.trim() !== '') {
+                remoteBaseMap = bm as TBaseMap & { storagePath?: string };
+              }
+            }
+            if (!updatedBy && payload.updatedBy) updatedBy = String(payload.updatedBy);
+            if (!updatedAt && (payload.updatedAt || baseMapRow.updated_at)) {
+              updatedAt = String(payload.updatedAt || baseMapRow.updated_at || '');
+            }
+          }
+
+          // Mirror authoritative Supabase data into localStorage so new tabs/reloads render instantly
+          try {
+            if (remoteRegions) {
+              localStorage.setItem(MAP_STORAGE_KEY_REGIONS, JSON.stringify(remoteRegions));
+            }
+            if (remoteBaseMap) {
+              localStorage.setItem(MAP_STORAGE_KEY_BASEMAP, JSON.stringify(remoteBaseMap));
+            }
+          } catch {
+            // ignore storage quota errors
+          }
+
+          return {
+            success: true,
+            source: 'supabase',
+            data: {
+              regions: remoteRegions,
+              baseMap: remoteBaseMap,
+              isLocked,
+              updatedBy,
+              updatedAt
+            }
+          };
+        }
+      } catch (err) {
+        console.warn('[mapRepository.getCustomMapData] Fallback to local:', err);
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: {
+        regions: localRegions,
+        baseMap: localBaseMap,
+        isLocked: Boolean(localRegions || localBaseMap)
+      }
+    };
+  },
+
+  /**
+   * Saves & immediately locks thematic map region boundaries to Supabase `map_custom_regions`.
+   * STRICTLY restricted to Super Admin accounts.
+   */
+  async saveCustomRegions<TRegion = any>(
+    regions: TRegion[],
+    actorName: string,
+    actorRole?: UserRole
+  ): Promise<RepositoryResult<{ regions: TRegion[]; isLocked: boolean; updatedAt: string }>> {
+    if (actorRole !== 'Super Admin') {
+      return {
+        success: false,
+        error: 'Akses ditolak: Hanya akun Super Admin yang dapat mengubah atau mengunci batas wilayah Peta Tematik.',
+        source: 'local_fallback'
+      };
+    }
+
+    const updatedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(MAP_STORAGE_KEY_REGIONS, JSON.stringify(regions));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { data: existing } = await supabase
+          .from('map_custom_regions')
+          .select('id')
+          .eq('legacy_id', MAP_LEGACY_ID_REGIONS)
+          .maybeSingle();
+
+        const rowId =
+          existing?.id || deterministicUuidFromLegacyKey('map_region', MAP_LEGACY_ID_REGIONS);
+
+        const { error } = await supabase.from('map_custom_regions').upsert(
+          {
+            id: rowId,
+            legacy_id: MAP_LEGACY_ID_REGIONS,
+            nama_region: 'Batas Wilayah Kerja KPwBI Provinsi Jawa Timur (Terkunci)',
+            feature_payload: {
+              version: 2,
+              isLocked: true,
+              lockedByRole: 'Super Admin',
+              updatedBy: actorName || 'Super Admin',
+              updatedAt,
+              regions
+            }
+          },
+          { onConflict: 'legacy_id' }
+        );
+
+        if (!error) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: { regions, isLocked: true, updatedAt }
+          };
+        }
+        return {
+          success: false,
+          source: 'local_fallback',
+          error: formatSupabaseError(error, 'Gagal menyimpan batas wilayah peta ke Supabase.')
+        };
+      } catch (err) {
+        return {
+          success: false,
+          source: 'local_fallback',
+          error: formatSupabaseError(err, 'Gagal menyimpan batas wilayah peta ke Supabase.')
+        };
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: { regions, isLocked: true, updatedAt }
+    };
+  },
+
+  /**
+   * Compresses & saves custom base map image/calibration to Supabase (`epml-evidence` + `map_custom_regions`)
+   * and immediately locks it. STRICTLY restricted to Super Admin accounts.
+   */
+  async saveCustomBaseMap<TBaseMap extends { imageUrl: string; fileName?: string; storagePath?: string }>(
+    baseMap: TBaseMap,
+    actorName: string,
+    actorRole?: UserRole
+  ): Promise<RepositoryResult<{ baseMap: TBaseMap; isLocked: boolean; updatedAt: string }>> {
+    if (actorRole !== 'Super Admin') {
+      return {
+        success: false,
+        error: 'Akses ditolak: Hanya akun Super Admin yang dapat memperbarui peta dasar tematik.',
+        source: 'local_fallback'
+      };
+    }
+
+    const updatedAt = new Date().toISOString();
+    let finalBaseMap: TBaseMap & { storagePath?: string } = { ...baseMap };
+
+    // Compress base map raster image if it's a Base64 data URL (keeps sharp quality at compact file size)
+    if (
+      finalBaseMap.imageUrl &&
+      finalBaseMap.imageUrl.startsWith('data:image/') &&
+      !finalBaseMap.imageUrl.startsWith('data:image/svg')
+    ) {
+      const compressed = await compressDataUrl(
+        finalBaseMap.imageUrl,
+        finalBaseMap.fileName || 'custom_basemap.webp',
+        {
+          maxDimension: 1920,
+          maxTargetBytes: 600 * 1024,
+          initialQuality: 0.86,
+          minQuality: 0.74
+        }
+      );
+
+      if (compressed) {
+        finalBaseMap.imageUrl = compressed.dataUrl;
+
+        // Also upload to Supabase Storage `epml-evidence` so feature_payload stays lightweight
+        if (isSupabaseConfigured()) {
+          try {
+            const storagePath = `map/basemap_jatim_custom.${compressed.ext}`;
+            const { error: upErr } = await supabase.storage
+              .from(EPML_STORAGE_BUCKET)
+              .upload(storagePath, compressed.blob, {
+                contentType: compressed.mimeType,
+                upsert: true
+              });
+            if (!upErr) {
+              const freshSignedUrl = await mediaRepository.createSignedViewUrl(
+                storagePath,
+                60 * 60 * 24 * 7
+              );
+              finalBaseMap.storagePath = storagePath;
+              if (freshSignedUrl) {
+                finalBaseMap.imageUrl = freshSignedUrl;
+              }
+            }
+          } catch (storageErr) {
+            console.warn('[mapRepository.saveCustomBaseMap] Storage upload fallback:', storageErr);
+          }
+        }
+      }
+    }
+
+    try {
+      localStorage.setItem(MAP_STORAGE_KEY_BASEMAP, JSON.stringify(finalBaseMap));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { data: existing } = await supabase
+          .from('map_custom_regions')
+          .select('id')
+          .eq('legacy_id', MAP_LEGACY_ID_BASEMAP)
+          .maybeSingle();
+
+        const rowId =
+          existing?.id || deterministicUuidFromLegacyKey('map_region', MAP_LEGACY_ID_BASEMAP);
+
+        const { error } = await supabase.from('map_custom_regions').upsert(
+          {
+            id: rowId,
+            legacy_id: MAP_LEGACY_ID_BASEMAP,
+            nama_region: 'Peta Dasar Tematik KPwBI Provinsi Jawa Timur (Terkunci)',
+            feature_payload: {
+              version: 1,
+              isLocked: true,
+              lockedByRole: 'Super Admin',
+              updatedBy: actorName || 'Super Admin',
+              updatedAt,
+              baseMap: finalBaseMap
+            }
+          },
+          { onConflict: 'legacy_id' }
+        );
+
+        if (!error) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: { baseMap: finalBaseMap, isLocked: true, updatedAt }
+          };
+        }
+        return {
+          success: false,
+          source: 'local_fallback',
+          error: formatSupabaseError(error, 'Gagal menyimpan peta dasar ke Supabase.')
+        };
+      } catch (err) {
+        return {
+          success: false,
+          source: 'local_fallback',
+          error: formatSupabaseError(err, 'Gagal menyimpan peta dasar ke Supabase.')
+        };
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: { baseMap: finalBaseMap, isLocked: true, updatedAt }
+    };
+  },
+
+  /**
+   * Resets custom region boundaries back to default (STRICTLY Super Admin only).
+   */
+  async resetCustomRegions(actorRole?: UserRole): Promise<RepositoryResult<boolean>> {
+    if (actorRole !== 'Super Admin') {
+      return {
+        success: false,
+        error: 'Hanya Super Admin yang dapat mereset batas wilayah peta.',
+        source: 'local_fallback'
+      };
+    }
+
+    try {
+      localStorage.removeItem(MAP_STORAGE_KEY_REGIONS);
+    } catch {
+      // ignore
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase
+          .from('map_custom_regions')
+          .delete()
+          .eq('legacy_id', MAP_LEGACY_ID_REGIONS);
+        if (!error) return { success: true, data: true, source: 'supabase' };
+        return {
+          success: false,
+          data: false,
+          error: formatSupabaseError(error, 'Gagal mereset batas wilayah di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err) {
+        return {
+          success: false,
+          data: false,
+          error: formatSupabaseError(err, 'Gagal mereset batas wilayah di Supabase.'),
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
+  },
+
+  /**
+   * Resets custom base map back to default (STRICTLY Super Admin only).
+   */
+  async resetCustomBaseMap(actorRole?: UserRole): Promise<RepositoryResult<boolean>> {
+    if (actorRole !== 'Super Admin') {
+      return {
+        success: false,
+        error: 'Hanya Super Admin yang dapat mereset peta dasar.',
+        source: 'local_fallback'
+      };
+    }
+
+    try {
+      localStorage.removeItem(MAP_STORAGE_KEY_BASEMAP);
+    } catch {
+      // ignore
+    }
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase
+          .from('map_custom_regions')
+          .delete()
+          .eq('legacy_id', MAP_LEGACY_ID_BASEMAP);
+        if (!error) return { success: true, data: true, source: 'supabase' };
+        return {
+          success: false,
+          data: false,
+          error: formatSupabaseError(error, 'Gagal mereset peta dasar di Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err) {
+        return {
+          success: false,
+          data: false,
+          error: formatSupabaseError(err, 'Gagal mereset peta dasar di Supabase.'),
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
+  }
+};
+

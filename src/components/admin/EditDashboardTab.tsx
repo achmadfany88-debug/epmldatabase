@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { LandingPageConfig, HeroSlideItem, UserAccount } from '../../types';
 import { StorageService } from '../../services/storageService';
 import { configRepository } from '../../services/repositories';
+import { compressImageFile } from '../../utils/imageCompression';
 import {
   DRIVE_VIDEO_FOLDER_URL,
   DRIVE_PHOTO_ARCHIVE_ROOT_URL,
@@ -364,10 +365,26 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
     setConfig(prev => ({ ...prev, heroSlideshowImages: updated }));
   };
 
-  // Handle local image file upload (converts to base64)
-  const handleUploadLocalImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle local image file upload (auto-compressed while preserving sharp visual quality for fast cross-device sync)
+  const handleUploadLocalImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1920,
+        maxTargetBytes: 380 * 1024,
+        initialQuality: 0.85,
+        minQuality: 0.72
+      });
+      if (compressed.dataUrl) {
+        setNewSlideUrl(compressed.dataUrl);
+        setNewSlideTitle(file.name.replace(/\.[^/.]+$/, ''));
+        return;
+      }
+    } catch {
+      // fall through
+    }
 
     const reader = new FileReader();
     reader.onload = () => {

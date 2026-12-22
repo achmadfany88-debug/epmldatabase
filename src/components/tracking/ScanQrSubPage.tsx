@@ -15,6 +15,7 @@ import {
 import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
 import { qrRepository, mediaRepository } from '../../services/repositories';
+import { compressImageFile } from '../../utils/imageCompression';
 import { QrStickerDesignCard, getTotalBarangUnits } from '../admin/PrintQrStickerModal';
 import {
   QrCode,
@@ -704,6 +705,20 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       });
       setFotoBuktiUrl(uploaded.url);
     } catch {
+      try {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1600,
+          maxTargetBytes: 420 * 1024,
+          initialQuality: 0.85,
+          minQuality: 0.72
+        });
+        if (compressed.dataUrl) {
+          setFotoBuktiUrl(compressed.dataUrl);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {

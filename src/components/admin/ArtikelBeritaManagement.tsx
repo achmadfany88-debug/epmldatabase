@@ -7,6 +7,7 @@ import React, { useState, useMemo } from 'react';
 import { ArtikelItem, UserAccount } from '../../types';
 import { WILAYAH_JAWA_TIMUR } from '../../data/initialData';
 import { ImageLightboxModal } from '../common/ImageLightboxModal';
+import { compressImageFile, formatFileSizeKb } from '../../utils/imageCompression';
 import { 
   Newspaper, 
   Plus, 
@@ -184,14 +185,34 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
     setIsFormModalOpen(true);
   };
 
-  // Handle Photo File Upload (Convert to Base64 data URL)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle Photo File Upload (Auto-compressed while preserving sharp visual quality)
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
       setUploadFeedback('Error: File yang diunggah harus berupa gambar (JPG, PNG, WebP).');
       return;
+    }
+
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1600,
+        maxTargetBytes: 320 * 1024,
+        initialQuality: 0.85,
+        minQuality: 0.72
+      });
+      if (compressed.dataUrl) {
+        setFormData(prev => ({ ...prev, gambar: compressed.dataUrl }));
+        setUploadFeedback(
+          compressed.wasCompressed
+            ? `Foto berhasil dikompresi (${formatFileSizeKb(compressed.originalSizeBytes)} → ${formatFileSizeKb(compressed.compressedSizeBytes)}) dengan kualitas normal!`
+            : `Foto berhasil diunggah (${formatFileSizeKb(compressed.originalSizeBytes)})!`
+        );
+        return;
+      }
+    } catch {
+      // fall through
     }
 
     const reader = new FileReader();

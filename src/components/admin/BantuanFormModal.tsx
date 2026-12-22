@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { WILAYAH_JAWA_TIMUR, WILAYAH_KERJA_KPW_JATIM } from '../../data/initialData';
 import { StorageService } from '../../services/storageService';
+import { compressImageFile } from '../../utils/imageCompression';
 import {
   DRIVE_PHOTO_ARCHIVE_ROOT_URL,
   syncRecipientPhotosToGoogleDrive,
@@ -666,18 +667,34 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     });
   };
 
-  // Handle simulated photo upload via FileReader
-  const handlePhotoFileUpload = (field: 'fotoPenerimaUrl' | 'buktiPenyaluranVendorUrl' | 'buktiSerahTerimaBastUrl' | 'fotoMonitoringUrl', e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle compressed photo upload so file size remains lightweight while keeping normal visual quality
+  const handlePhotoFileUpload = async (
+    field: 'fotoPenerimaUrl' | 'buktiPenyaluranVendorUrl' | 'buktiSerahTerimaBastUrl' | 'fotoMonitoringUrl',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setFormData(prev => ({ ...prev, [field]: reader.result as string }));
-        }
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1600,
+        maxTargetBytes: 420 * 1024,
+        initialQuality: 0.85,
+        minQuality: 0.72
+      });
+      if (compressed.dataUrl) {
+        setFormData(prev => ({ ...prev, [field]: compressed.dataUrl }));
+        return;
+      }
+    } catch {
+      // fall through
     }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFormData(prev => ({ ...prev, [field]: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

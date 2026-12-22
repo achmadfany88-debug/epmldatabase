@@ -4,6 +4,7 @@
  */
 
 import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { compressDataUrl } from '../utils/imageCompression';
 import { StorageService } from './storageService';
 import { EPML_STORAGE_BUCKET } from './supabaseService';
 import { BantuanItem, KondisiUnitSatuan } from '../types';
@@ -840,10 +841,18 @@ export const MigrationService = {
           for (let i = 0; i < urls.length; i++) {
             const url = urls[i];
             if (!url || !url.startsWith('data:')) continue;
-            const parsed = this.dataUrlToBlob(url);
+            const urutan = i + 1;
+            const compressed = await compressDataUrl(url, `${cat.kategori}_${urutan}`, {
+              maxDimension: 1600,
+              maxTargetBytes: 420 * 1024,
+              initialQuality: 0.85,
+              minQuality: 0.72
+            });
+            const parsed = compressed
+              ? { blob: compressed.blob, mimeType: compressed.mimeType, ext: compressed.ext }
+              : this.dataUrlToBlob(url);
             if (!parsed) continue;
 
-            const urutan = i + 1;
             const storagePath = `migrated/${safeLegacyId}/${cat.kategori}_${urutan}.${parsed.ext}`;
             const mediaUuid = deterministicUuidFromLegacyKey('media_asset', storagePath);
             const linkUuid = deterministicUuidFromLegacyKey('bantuan_media', `${bantuanUuid}::${storagePath}`);
@@ -891,8 +900,49 @@ export const MigrationService = {
         }
       }
 
+      // 7. Migrate Custom Thematic Map Regions & Base Map (if present locally) and lock them
+      let migratedMapRegions = false;
+      try {
+        const rawMapRegions =
+          typeof localStorage !== 'undefined'
+            ? localStorage.getItem('epml_jatim_custom_map_regions_v2')
+            : null;
+        if (rawMapRegions) {
+          const parsedRegions = JSON.parse(rawMapRegions);
+          if (Array.isArray(parsedRegions) && parsedRegions.length > 0) {
+            const legacyMapKey = 'EPML_JATIM_CUSTOM_REGIONS_V2';
+            const { data: existingMap } = await supabase
+              .from('map_custom_regions')
+              .select('id')
+              .eq('legacy_id', legacyMapKey)
+              .maybeSingle();
+            const mapUuid =
+              existingMap?.id || deterministicUuidFromLegacyKey('map_region', legacyMapKey);
+            const { error: mapErr } = await supabase.from('map_custom_regions').upsert(
+              {
+                id: mapUuid,
+                legacy_id: legacyMapKey,
+                nama_region: 'Batas Wilayah Kerja KPwBI Provinsi Jawa Timur (Terkunci)',
+                feature_payload: {
+                  version: 2,
+                  isLocked: true,
+                  lockedByRole: 'Super Admin',
+                  updatedBy: 'Migrasi Super Admin',
+                  updatedAt: new Date().toISOString(),
+                  regions: parsedRegions
+                }
+              },
+              { onConflict: 'legacy_id' }
+            );
+            if (!mapErr) migratedMapRegions = true;
+          }
+        }
+      } catch {
+        // non-blocking map migration
+      }
+
       notes.push(
-        `SUKSES: Seluruh data lokal (${transformed.bantuanRows.length} bantuan, ${transformed.bantuanItemRows.length} item, ${transformed.unitSatuanRows.length} unit QR, ${sourceVendors.length} vendor, ${sourceJadwals.length} jadwal, ${sourceArtikels.length} artikel, konfigurasi sistem, serta ${uploadedPhotoCount} foto bukti ke Storage "${EPML_STORAGE_BUCKET}"${skippedPhotoCount > 0 ? `, ${skippedPhotoCount} dilewati` : ''}) telah tersinkron ke Supabase. Data lokal tetap utuh sebagai cadangan.`
+        `SUKSES: Seluruh data lokal (${transformed.bantuanRows.length} bantuan, ${transformed.bantuanItemRows.length} item, ${transformed.unitSatuanRows.length} unit QR, ${sourceVendors.length} vendor, ${sourceJadwals.length} jadwal, ${sourceArtikels.length} artikel, konfigurasi sistem${migratedMapRegions ? ', batas wilayah Peta Tematik (terkunci)' : ''}, serta ${uploadedPhotoCount} foto bukti terkompresi ke Storage "${EPML_STORAGE_BUCKET}"${skippedPhotoCount > 0 ? `, ${skippedPhotoCount} dilewati` : ''}) telah tersinkron ke Supabase. Data lokal tetap utuh sebagai cadangan.`
       );
 
       return {

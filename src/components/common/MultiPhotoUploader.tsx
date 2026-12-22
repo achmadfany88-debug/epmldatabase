@@ -6,6 +6,7 @@
 import React, { useRef, useState } from 'react';
 import { Upload, X, ZoomIn, RefreshCw, Image as ImageIcon } from 'lucide-react';
 import { mediaRepository, EpmlKategoriMedia } from '../../services/repositories';
+import { compressImageFile } from '../../utils/imageCompression';
 
 interface MultiPhotoUploaderProps {
   label: string;
@@ -47,6 +48,18 @@ export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
       } catch {
         // Fall through to FileReader fallback
       }
+    }
+
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1600,
+        maxTargetBytes: 420 * 1024,
+        initialQuality: 0.85,
+        minQuality: 0.72
+      });
+      if (compressed.dataUrl) return compressed.dataUrl;
+    } catch {
+      // fall through to FileReader
     }
 
     return new Promise<string>((resolve) => {

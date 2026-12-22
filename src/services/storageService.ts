@@ -93,6 +93,61 @@ export class StorageService {
     }
   }
 
+  /**
+   * Mirrors authoritative records loaded from Supabase into local browser cache
+   * so all views/modals stay 100% consistent across Chrome, Edge, and other devices.
+   */
+  static syncCacheFromSupabase(payload: {
+    bantuan?: BantuanItem[];
+    vendors?: VendorItem[];
+    jadwalKalender?: JadwalSurveiMonitoringItem[];
+    artikel?: ArtikelItem[];
+    landingConfig?: Partial<LandingPageConfig>;
+    users?: UserAccount[];
+    auditLogs?: SystemAuditLog[];
+  }): void {
+    const safeWrite = (key: string, value: unknown) => {
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+      } catch {
+        // Ignore storage quota errors cleanly; in-memory React state remains authoritative
+      }
+    };
+
+    if (payload.bantuan !== undefined) {
+      safeWrite(STORAGE_KEYS.BANTUAN, payload.bantuan);
+    }
+    if (payload.vendors !== undefined) {
+      safeWrite(STORAGE_KEYS.VENDORS, payload.vendors);
+    }
+    if (payload.jadwalKalender !== undefined) {
+      safeWrite(STORAGE_KEYS.JADWAL_KALENDER, payload.jadwalKalender);
+    }
+    if (payload.artikel !== undefined) {
+      safeWrite(STORAGE_KEYS.ARTIKEL, payload.artikel);
+    }
+    if (payload.landingConfig !== undefined) {
+      const mergedConfig: LandingPageConfig = {
+        ...this.getLandingConfig(),
+        ...payload.landingConfig
+      };
+      safeWrite(STORAGE_KEYS.CONFIG, mergedConfig);
+      if (typeof mergedConfig.totalPaguTahunan === 'number' && mergedConfig.totalPaguTahunan > 0) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.ANNUAL_PAGU, String(mergedConfig.totalPaguTahunan));
+        } catch {
+          // Ignore quota error
+        }
+      }
+    }
+    if (payload.users !== undefined) {
+      safeWrite(STORAGE_KEYS.USERS, payload.users);
+    }
+    if (payload.auditLogs !== undefined) {
+      safeWrite(STORAGE_KEYS.AUDIT_LOGS, payload.auditLogs);
+    }
+  }
+
   // --- BANTUAN DATA ---
 
   static getBantuanList(): BantuanItem[] {
@@ -837,8 +892,8 @@ export class StorageService {
 
   // --- ANOMALI DETECTION ENGINE ---
 
-  static detectAnomalies(): AnomaliDistribusi[] {
-    const list = this.getBantuanList();
+  static detectAnomalies(customList?: BantuanItem[]): AnomaliDistribusi[] {
+    const list = customList ?? this.getBantuanList();
     const anomalies: AnomaliDistribusi[] = [];
 
     list.forEach(item => {
