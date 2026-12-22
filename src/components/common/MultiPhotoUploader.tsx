@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useRef } from 'react';
-import { Upload, X, ZoomIn, RefreshCw, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Upload, X, ZoomIn, RefreshCw, Image as ImageIcon } from 'lucide-react';
+import { mediaRepository, EpmlKategoriMedia } from '../../services/repositories';
 
 interface MultiPhotoUploaderProps {
   label: string;
@@ -13,6 +14,10 @@ interface MultiPhotoUploaderProps {
   onChange: (photos: string[]) => void;
   onEnlarge: (photoUrl: string, caption: string) => void;
   maxPhotos?: number;
+  storageContext?: {
+    bantuanId: string;
+    kategoriMedia: EpmlKategoriMedia;
+  };
 }
 
 export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
@@ -21,14 +26,45 @@ export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
   photos,
   onChange,
   onEnlarge,
-  maxPhotos = 7
+  maxPhotos = 7,
+  storageContext
 }) => {
   const addFileInputRef = useRef<HTMLInputElement>(null);
   const replaceFileInputRef = useRef<HTMLInputElement>(null);
   const activeReplaceIndexRef = useRef<number>(-1);
+  const [isUploading, setIsUploading] = useState(false);
+
+  const uploadOrReadFile = async (file: File, orderIndex: number): Promise<string> => {
+    if (storageContext) {
+      try {
+        const res = await mediaRepository.uploadImageForUi({
+          file,
+          bantuanLegacyId: storageContext.bantuanId || 'DRAFT',
+          kategoriMedia: storageContext.kategoriMedia,
+          urutan: orderIndex
+        });
+        return res.url;
+      } catch {
+        // Fall through to FileReader fallback
+      }
+    }
+
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          resolve('');
+        }
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  };
 
   // Handle adding new photos (single or multiple, up to maxPhotos)
-  const handleAddPhotos = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
@@ -36,25 +72,24 @@ export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
     if (remainingSlots <= 0) return;
 
     const filesToRead = Array.from(files).slice(0, remainingSlots);
-    const readPromises = filesToRead.map(file => {
-      return new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') {
-            resolve(reader.result);
-          }
-        };
-        reader.readAsDataURL(file);
-      });
-    });
+    setIsUploading(true);
+    try {
+      const newUrls = (
+        await Promise.all(
+          filesToRead.map((file, idx) => uploadOrReadFile(file, photos.length + idx + 1))
+        )
+      ).filter(Boolean);
 
-    Promise.all(readPromises).then(newUrls => {
-      const updated = [...photos, ...newUrls].slice(0, maxPhotos);
-      onChange(updated);
+      if (newUrls.length > 0) {
+        const updated = [...photos, ...newUrls].slice(0, maxPhotos);
+        onChange(updated);
+      }
+    } finally {
+      setIsUploading(false);
       if (addFileInputRef.current) {
         addFileInputRef.current.value = '';
       }
-    });
+    }
   };
 
   // Trigger replace dialog for a specific photo index
@@ -67,24 +102,26 @@ export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
   };
 
   // Handle replacing a specific photo
-  const handleReplacePhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleReplacePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     const targetIndex = activeReplaceIndexRef.current;
     if (!file || targetIndex < 0 || targetIndex >= photos.length) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
+    setIsUploading(true);
+    try {
+      const newUrl = await uploadOrReadFile(file, targetIndex + 1);
+      if (newUrl) {
         const updated = [...photos];
-        updated[targetIndex] = reader.result;
+        updated[targetIndex] = newUrl;
         onChange(updated);
       }
+    } finally {
+      setIsUploading(false);
       activeReplaceIndexRef.current = -1;
       if (replaceFileInputRef.current) {
         replaceFileInputRef.current.value = '';
       }
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   // Delete a specific photo
@@ -196,15 +233,24 @@ export const MultiPhotoUploader: React.FC<MultiPhotoUploaderProps> = ({
       <div className="pt-1">
         {photos.length < maxPhotos ? (
           <div>
-            <label className="cursor-pointer w-full py-1.5 px-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-semibold text-blue-900 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors flex items-center justify-center gap-1.5 shadow-2xs">
-              <Upload className="w-3.5 h-3.5" />
+            <label className={`cursor-pointer w-full py-1.5 px-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg font-semibold text-blue-900 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors flex items-center justify-center gap-1.5 shadow-2xs ${isUploading ? 'opacity-60 pointer-events-none' : ''}`}>
+              {isUploading ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload className="w-3.5 h-3.5" />
+              )}
               <span>
-                {photos.length === 0 ? 'Unggah Foto (Bisa Banyak)' : `Tambah Foto (+${maxPhotos - photos.length} Tersisa)`}
+                {isUploading
+                  ? 'Mengunggah ke Storage...'
+                  : photos.length === 0
+                  ? 'Unggah Foto (Bisa Banyak)'
+                  : `Tambah Foto (+${maxPhotos - photos.length} Tersisa)`}
               </span>
               <input
                 ref={addFileInputRef}
                 type="file"
                 multiple
+                disabled={isUploading}
                 accept="image/*"
                 className="hidden"
                 onChange={handleAddPhotos}

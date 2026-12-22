@@ -12,6 +12,7 @@ import {
   KondisiUnitSatuan
 } from '../../types';
 import { StorageService } from '../../services/storageService';
+import { qrRepository, mediaRepository } from '../../services/repositories';
 import {
   X,
   QrCode,
@@ -137,7 +138,15 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   // Resolve scanned QR code or Bantuan ID (supports e.g. "EPML-JTM-2025-004-U02" or "EPML-JTM-2025-004")
   const handleResolveQrInput = (rawCodeOrId: string) => {
     const resolved = StorageService.resolveScannedQrCode(rawCodeOrId, bantuanList);
-    if (!resolved) return;
+    if (!resolved) {
+      if (rawCodeOrId && rawCodeOrId.trim()) {
+        setCameraError(
+          `Kode QR "${rawCodeOrId.trim().split(/\r?\n/)[0]}" ditolak: kode tidak terdaftar pada unit_qr_aliases atau nomor unit berada di luar jangkauan.`
+        );
+      }
+      return;
+    }
+    setCameraError(null);
 
     const { bantuan, catalogItems, globalUnitIndex, matchedItem } = resolved;
     setSelectedBantuanId(bantuan.id);
@@ -302,6 +311,33 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       console.warn('enumerateDevices error:', e);
     }
 
+    const isPermissionDenied = (err: any): boolean => {
+      if (!err) return false;
+      const name = String(err.name || '');
+      const message = String(err.message || '').toLowerCase();
+      return (
+        name === 'NotAllowedError' ||
+        name === 'PermissionDeniedError' ||
+        message.includes('permission') ||
+        message.includes('denied')
+      );
+    };
+
+    // Check pre-existing permission state if API available
+    if (typeof navigator !== 'undefined' && navigator.permissions && navigator.permissions.query) {
+      try {
+        const permStatus = await navigator.permissions.query({ name: 'camera' as any });
+        if (permStatus.state === 'denied') {
+          console.warn('Izin kamera sebelumnya diblokir di browser.');
+          setCameraError('Izin akses kamera diblokir di browser. Klik ikon gembok / kamera di bilah URL browser Anda untuk mengizinkan (Allow), atau gunakan opsi upload foto QR / input manual.');
+          setIsDetectingCamera(false);
+          return;
+        }
+      } catch {
+        // Permissions query for camera not supported in some browsers, proceed to getUserMedia
+      }
+    }
+
     let stream: MediaStream | null = null;
     const preferFacing = mode || facingMode;
 
@@ -315,7 +351,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           },
           audio: false
         });
-      } catch (e) {
+      } catch (e: any) {
+        if (isPermissionDenied(e)) {
+          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
+          setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser, atau gunakan opsi upload foto QR / input manual di bawah.');
+          setIsDetectingCamera(false);
+          return;
+        }
         console.warn('Target deviceId failed, falling back...', e);
       }
     }
@@ -330,7 +372,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           },
           audio: false
         });
-      } catch (e) {
+      } catch (e: any) {
+        if (isPermissionDenied(e)) {
+          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
+          setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser, atau gunakan opsi upload foto QR / input manual di bawah.');
+          setIsDetectingCamera(false);
+          return;
+        }
         console.warn('Ideal facingMode failed, falling back to general...', e);
       }
     }
@@ -342,14 +390,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           audio: false
         });
       } catch (err: any) {
-        console.error('All camera attempts failed:', err);
-        let msg = 'Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di browser/perangkat.';
-        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-          msg = 'Izin akses kamera ditolak. Silakan izinkan akses kamera di pengaturan browser.';
+        console.warn('Kamera tidak dapat diaktifkan:', err?.name || err?.message || err);
+        let msg = 'Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di browser atau perangkat Anda.';
+        if (isPermissionDenied(err)) {
+          msg = 'Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser, atau gunakan opsi upload foto QR / input manual di bawah.';
         } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-          msg = 'Tidak ada perangkat kamera yang terdeteksi di perangkat Anda.';
+          msg = 'Tidak ada perangkat kamera yang terdeteksi di perangkat Anda. Gunakan opsi upload foto QR atau input manual.';
         } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-          msg = 'Kamera sedang digunakan oleh aplikasi lain.';
+          msg = 'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi lain lalu coba lagi.';
         }
         setCameraError(msg);
         setIsDetectingCamera(false);
@@ -534,9 +582,18 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     }, 500);
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
+    if (!file) return;
+    try {
+      const uploaded = await mediaRepository.uploadImageForUi({
+        file,
+        bantuanLegacyId: scannedItem?.id || 'QR_SCAN',
+        kategoriMedia: 'FOTO_MONITORING',
+        unitKode: activeUnitContext?.unitSatuan.kodeQrUnit
+      });
+      setFotoBukti(uploaded.url);
+    } catch {
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
@@ -738,6 +795,20 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       fotoBukti,
       finalItems
     );
+
+    // Sync via qrRepository atomic RPC or offline idempotent queue
+    void qrRepository.updateUnitConditionViaQr({
+      qrCode: activeUnitContext.unitSatuan.kodeQrUnit || `${scannedItem.id}-U${String(activeGlobalUnitIndex).padStart(2, '0')}`,
+      bantuanId: scannedItem.id,
+      nomorUrut: activeGlobalUnitIndex,
+      updateMode,
+      kondisiFisik: overallKondisi,
+      catatan: autoGlobalNote,
+      photoUrls: fotoBukti ? [fotoBukti] : [],
+      latitude: scannedItem.latitude,
+      longitude: scannedItem.longitude,
+      actorName
+    });
 
     setSuccessSummaryText(summaryToast);
     setIsSuccessFeedback(true);

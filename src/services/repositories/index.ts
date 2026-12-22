@@ -1,0 +1,1714 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { supabase, isSupabaseConfigured } from '../../utils/supabase';
+import { StorageService } from '../storageService';
+import { EPML_STORAGE_BUCKET } from '../supabaseService';
+import { deterministicUuidFromLegacyKey } from '../migrationService';
+import {
+  BantuanItem,
+  KondisiItemBarang,
+  KondisiUnitSatuan,
+  StatusKondisiFisik,
+  VendorItem,
+  RiwayatTransaksiVendor,
+  JadwalSurveiMonitoringItem,
+  ArtikelItem,
+  LandingPageConfig,
+  SystemAuditLog
+} from '../../types';
+
+// =============================================================================
+// SHARED TYPES & PAGINATION CONTRACTS
+// =============================================================================
+
+export interface RepositoryResult<T> {
+  success: boolean;
+  data?: T;
+  error?: string;
+  source: 'supabase' | 'local_fallback';
+}
+
+export interface PaginatedResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface ResolvedQrResult {
+  bantuan: BantuanItem;
+  catalogItems: KondisiItemBarang[];
+  globalUnitIndex: number;
+  totalRecipientUnits: number;
+  matchedItem: KondisiItemBarang;
+  matchedUnit: KondisiUnitSatuan;
+}
+
+export type QrRpcUpdateMode =
+  | 'UPDATE_SATUAN_UNIT'
+  | 'SAME_ITEM_ALL_UNITS'
+  | 'EDIT_SEKALIGUS_ALL';
+
+export interface QrOfflineQueueEntry {
+  idempotencyKey: string;
+  qrCode: string;
+  bantuanId: string;
+  nomorUrut: number;
+  updateMode: QrRpcUpdateMode;
+  kondisiFisik: StatusKondisiFisik;
+  catatan: string;
+  photoUrls: string[];
+  latitude?: number;
+  longitude?: number;
+  actorName: string;
+  queuedAt: string;
+  syncStatus: 'PENDING' | 'SYNCED' | 'FAILED';
+  lastError?: string;
+}
+
+export type EpmlKategoriMedia =
+  | 'FOTO_PENERIMA'
+  | 'BUKTI_PENYALURAN_VENDOR'
+  | 'BUKTI_SERAH_TERIMA_BAST'
+  | 'FOTO_MONITORING';
+
+export interface MediaAssetRecord {
+  id: string;
+  storageBucket: string;
+  storagePath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  checksumSha256?: string;
+  archiveStatus: 'LOCAL_ONLY' | 'PENDING_DRIVE_SYNC' | 'ARCHIVED_TO_DRIVE' | 'SYNC_FAILED';
+  driveFileId?: string;
+  driveWebViewLink?: string;
+  signedUrl?: string;
+  createdAt: string;
+}
+
+const QR_OFFLINE_QUEUE_STORAGE_KEY = 'bi_epml_qr_offline_sync_queue_v1';
+
+// Deterministic FNV-1a hash helper for QR update idempotency keys
+export function generateQrUpdateIdempotencyKey(params: {
+  qrCode: string;
+  kondisiFisik: StatusKondisiFisik;
+  catatan: string;
+  timestampMinuteIso: string;
+}): string {
+  const raw = `${params.qrCode.trim().toUpperCase()}|${params.kondisiFisik}|${params.catatan.trim()}|${params.timestampMinuteIso}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `qr-idem-${(hash >>> 0).toString(16).padStart(8, '0')}-${params.qrCode.replace(/[^A-Za-z0-9_-]/g, '')}`;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal membaca file sebagai DataURL.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('FileReader gagal memproses file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+// =============================================================================
+// 1. BANTUAN REPOSITORY (Aligned 100% with 202611090001_epml_core_schema.sql)
+// =============================================================================
+
+const BANTUAN_SELECT_COLUMNS = `
+  id, legacy_id, nama_penerima, pic_asesmen, kategori_inisiatif, status_asesmen,
+  alamat, kabupaten_kota, latitude, longitude, no_hp, kategori_lembaga,
+  kategori_bantuan, bentuk_bantuan, jenis_barang, daftar_jenis_barang,
+  spesifikasi_barang_json, detail_bantuan, qty, satuan, vendor_penyedia,
+  daftar_vendor_json, daftar_barang_vendor_json, harga_satuan, nominal_bantuan,
+  status_tahap, status_kondisi_fisik, catatan_kondisi_fisik,
+  tanggal_penyaluran, tanggal_jadwal_monitoring, triwulan, tahun,
+  drive_metadata, is_deleted, deleted_at, created_at, updated_at
+`;
+
+function mapDbRowToBantuanItem(
+  row: Record<string, any>,
+  existingLocal?: BantuanItem
+): BantuanItem {
+  const legacyKey = row.legacy_id || row.id;
+  const driveMeta = (row.drive_metadata && typeof row.drive_metadata === 'object'
+    ? row.drive_metadata
+    : {}) as Record<string, any>;
+
+  return {
+    ...(existingLocal || ({} as BantuanItem)),
+    id: legacyKey,
+    namaPenerima: row.nama_penerima,
+    picAsesmen: row.pic_asesmen || existingLocal?.picAsesmen || 'Tim EPML BI Jatim',
+    kategoriInisiatif: row.kategori_inisiatif || existingLocal?.kategoriInisiatif || 'BI Driven',
+    statusAsesmen: row.status_asesmen || existingLocal?.statusAsesmen || 'Disetujui',
+    alamat: row.alamat || existingLocal?.alamat || '',
+    kabupatenKota: row.kabupaten_kota || existingLocal?.kabupatenKota || 'Kota Surabaya',
+    latitude: Number(row.latitude ?? existingLocal?.latitude ?? -7.2575),
+    longitude: Number(row.longitude ?? existingLocal?.longitude ?? 112.7521),
+    noHp: row.no_hp || existingLocal?.noHp || '',
+    kategoriLembaga: row.kategori_lembaga || existingLocal?.kategoriLembaga || 'UMKM / Koperasi',
+    kategoriBantuan: row.kategori_bantuan || existingLocal?.kategoriBantuan || 'Pemberdayaan Masyarakat',
+    bentukBantuan: row.bentuk_bantuan || existingLocal?.bentukBantuan || 'Barang',
+    jenisBarang: row.jenis_barang || existingLocal?.jenisBarang,
+    daftarJenisBarang: Array.isArray(row.daftar_jenis_barang)
+      ? row.daftar_jenis_barang
+      : existingLocal?.daftarJenisBarang,
+    spesifikasiBarangList: Array.isArray(row.spesifikasi_barang_json) && row.spesifikasi_barang_json.length > 0
+      ? row.spesifikasi_barang_json
+      : existingLocal?.spesifikasiBarangList,
+    detailBantuan: row.detail_bantuan || existingLocal?.detailBantuan || '',
+    qty: Number(row.qty || existingLocal?.qty || 1),
+    satuan: row.satuan || existingLocal?.satuan || 'Unit',
+    vendorPenyedia: row.vendor_penyedia || existingLocal?.vendorPenyedia || 'Vendor Rekanan EPML',
+    daftarVendor: Array.isArray(row.daftar_vendor_json) && row.daftar_vendor_json.length > 0
+      ? row.daftar_vendor_json
+      : existingLocal?.daftarVendor,
+    daftarBarangVendor:
+      Array.isArray(row.daftar_barang_vendor_json) && row.daftar_barang_vendor_json.length > 0
+        ? row.daftar_barang_vendor_json
+        : existingLocal?.daftarBarangVendor,
+    hargaSatuan: Number(row.harga_satuan ?? existingLocal?.hargaSatuan ?? 0),
+    nominalBantuan: Number(row.nominal_bantuan ?? existingLocal?.nominalBantuan ?? 0),
+    statusTahap: row.status_tahap || existingLocal?.statusTahap || 'Pengadaan',
+    statusKondisiFisik:
+      row.status_kondisi_fisik || existingLocal?.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
+    catatanKondisiFisik: row.catatan_kondisi_fisik || existingLocal?.catatanKondisiFisik || '',
+    tanggalPenyaluran: row.tanggal_penyaluran || existingLocal?.tanggalPenyaluran || '',
+    tanggalJadwalMonitoring:
+      row.tanggal_jadwal_monitoring || existingLocal?.tanggalJadwalMonitoring,
+    triwulan: row.triwulan || existingLocal?.triwulan || 'Q1',
+    tahun: Number(row.tahun || existingLocal?.tahun || new Date().getFullYear()),
+    driveYearFolderId: driveMeta.driveYearFolderId || existingLocal?.driveYearFolderId,
+    driveYearFolderName: driveMeta.driveYearFolderName || existingLocal?.driveYearFolderName,
+    driveRecipientFolderId: driveMeta.driveRecipientFolderId || existingLocal?.driveRecipientFolderId,
+    driveRecipientFolderName:
+      driveMeta.driveRecipientFolderName || existingLocal?.driveRecipientFolderName,
+    driveRecipientFolderUrl:
+      driveMeta.driveRecipientFolderUrl || existingLocal?.driveRecipientFolderUrl,
+    driveUploadedPhotoMap:
+      driveMeta.driveUploadedPhotoMap || existingLocal?.driveUploadedPhotoMap,
+    driveLastSyncedAt: driveMeta.driveLastSyncedAt || existingLocal?.driveLastSyncedAt,
+    riwayatAktivitas: existingLocal?.riwayatAktivitas || [],
+    createdAt: row.created_at || existingLocal?.createdAt || new Date().toISOString(),
+    updatedAt: row.updated_at || existingLocal?.updatedAt || new Date().toISOString()
+  };
+}
+
+export const bantuanRepository = {
+  async list(params?: {
+    page?: number;
+    pageSize?: number;
+    tahun?: number;
+    kabupatenKota?: string;
+    statusTahap?: string;
+    search?: string;
+  }): Promise<RepositoryResult<PaginatedResult<BantuanItem>>> {
+    const page = Math.max(1, params?.page || 1);
+    const pageSize = Math.min(200, Math.max(1, params?.pageSize || 100));
+
+    if (isSupabaseConfigured()) {
+      try {
+        let query = supabase
+          .from('bantuan')
+          .select(BANTUAN_SELECT_COLUMNS, { count: 'exact' })
+          .eq('is_deleted', false)
+          .is('deleted_at', null)
+          .order('tahun', { ascending: false })
+          .order('created_at', { ascending: false });
+
+        if (params?.tahun) query = query.eq('tahun', params.tahun);
+        if (params?.kabupatenKota) query = query.eq('kabupaten_kota', params.kabupatenKota);
+        if (params?.statusTahap) query = query.eq('status_tahap', params.statusTahap);
+        if (params?.search?.trim()) {
+          const q = params.search.trim();
+          query = query.or(
+            `nama_penerima.ilike.%${q}%,legacy_id.ilike.%${q}%,kabupaten_kota.ilike.%${q}%`
+          );
+        }
+
+        const from = (page - 1) * pageSize;
+        const to = from + pageSize - 1;
+        const { data, error, count } = await query.range(from, to);
+
+        if (!error && data && data.length > 0) {
+          const localAll = StorageService.getBantuanList();
+          const localMap = new Map(localAll.map(item => [item.id, item]));
+          const bantuanUuids = data.map((r: Record<string, any>) => r.id).filter(Boolean);
+
+          // Batch-hydrate child items, physical units, and private Storage signed URLs from Supabase
+          const itemsByBantuanId = new Map<string, Record<string, any>[]>();
+          const unitsByItemId = new Map<string, Record<string, any>[]>();
+          const mediaByBantuanId = new Map<
+            string,
+            Record<EpmlKategoriMedia, string[]>
+          >();
+
+          if (bantuanUuids.length > 0) {
+            const [itemsRes, unitsRes, mediaRes] = await Promise.all([
+              supabase
+                .from('bantuan_items')
+                .select(
+                  'id, legacy_id, bantuan_id, unit_index, nama_barang, jenis_barang, spesifikasi, qty, satuan, vendor_penyedia, kondisi, catatan, kode_qr_range, updated_by_name, updated_at'
+                )
+                .in('bantuan_id', bantuanUuids)
+                .order('unit_index', { ascending: true }),
+              supabase
+                .from('bantuan_unit_satuan')
+                .select(
+                  'id, legacy_unit_id, bantuan_id, item_id, unit_number, global_unit_index, kode_qr_unit, nama_unit, kondisi, catatan, updated_by_name, tanggal_verifikasi_lapangan, updated_at'
+                )
+                .in('bantuan_id', bantuanUuids)
+                .order('global_unit_index', { ascending: true }),
+              supabase
+                .from('bantuan_media')
+                .select('bantuan_id, kategori_media, urutan, media_assets(storage_path)')
+                .in('bantuan_id', bantuanUuids)
+                .order('urutan', { ascending: true })
+            ]);
+
+            if (!unitsRes.error && unitsRes.data) {
+              for (const u of unitsRes.data as Record<string, any>[]) {
+                const list = unitsByItemId.get(u.item_id) || [];
+                list.push(u);
+                unitsByItemId.set(u.item_id, list);
+              }
+            }
+
+            if (!itemsRes.error && itemsRes.data) {
+              for (const it of itemsRes.data as Record<string, any>[]) {
+                const list = itemsByBantuanId.get(it.bantuan_id) || [];
+                list.push(it);
+                itemsByBantuanId.set(it.bantuan_id, list);
+              }
+            }
+
+            if (!mediaRes.error && mediaRes.data && mediaRes.data.length > 0) {
+              const rawPaths: string[] = [];
+              for (const m of mediaRes.data as Record<string, any>[]) {
+                const asset = Array.isArray(m.media_assets) ? m.media_assets[0] : m.media_assets;
+                if (asset?.storage_path) rawPaths.push(asset.storage_path);
+              }
+
+              const signedMap = new Map<string, string>();
+              if (rawPaths.length > 0) {
+                const uniquePaths = Array.from(new Set(rawPaths));
+                const { data: signedBatch } = await supabase.storage
+                  .from(EPML_STORAGE_BUCKET)
+                  .createSignedUrls(uniquePaths, 60 * 60 * 24); // 24h signed URL
+                if (signedBatch) {
+                  for (const entry of signedBatch) {
+                    if (entry.path && entry.signedUrl) {
+                      signedMap.set(entry.path, entry.signedUrl);
+                    }
+                  }
+                }
+              }
+
+              for (const m of mediaRes.data as Record<string, any>[]) {
+                const asset = Array.isArray(m.media_assets) ? m.media_assets[0] : m.media_assets;
+                const signedUrl = asset?.storage_path ? signedMap.get(asset.storage_path) : undefined;
+                if (!signedUrl) continue;
+                const cat = m.kategori_media as EpmlKategoriMedia;
+                const bucket = mediaByBantuanId.get(m.bantuan_id) || {
+                  FOTO_PENERIMA: [],
+                  BUKTI_PENYALURAN_VENDOR: [],
+                  BUKTI_SERAH_TERIMA_BAST: [],
+                  FOTO_MONITORING: []
+                };
+                if (bucket[cat] && !bucket[cat].includes(signedUrl)) {
+                  bucket[cat].push(signedUrl);
+                }
+                mediaByBantuanId.set(m.bantuan_id, bucket);
+              }
+            }
+          }
+
+          const mapped = data.map((row: Record<string, any>) => {
+            const legacyKey = row.legacy_id || row.id;
+            const baseItem = mapDbRowToBantuanItem(row, localMap.get(legacyKey));
+            const dbItems = itemsByBantuanId.get(row.id);
+
+            if (dbItems && dbItems.length > 0) {
+              baseItem.kondisiPerItem = dbItems.map((it, idx) => {
+                const dbUnits = unitsByItemId.get(it.id) || [];
+                return {
+                  itemId: it.legacy_id || `${legacyKey}-ITM-${String(idx + 1).padStart(2, '0')}`,
+                  unitIndex: Number(it.unit_index || idx + 1),
+                  namaBarang: it.nama_barang,
+                  jenisBarang: it.jenis_barang || undefined,
+                  spesifikasi: it.spesifikasi || undefined,
+                  qty: Number(it.qty || 1),
+                  satuan: it.satuan || 'Unit',
+                  vendorPenyedia: it.vendor_penyedia || baseItem.vendorPenyedia,
+                  kondisi: (it.kondisi || baseItem.statusKondisiFisik) as StatusKondisiFisik,
+                  catatan: it.catatan || undefined,
+                  kodeQrUnit: it.kode_qr_range || undefined,
+                  updatedBy: it.updated_by_name || undefined,
+                  updatedAt: it.updated_at || undefined,
+                  rincianUnit: dbUnits.map(u => ({
+                    unitId: u.legacy_unit_id || u.id,
+                    unitNumber: Number(u.unit_number),
+                    globalUnitIndex: Number(u.global_unit_index),
+                    kodeQrUnit: u.kode_qr_unit,
+                    namaUnit: u.nama_unit || `${it.nama_barang} — Unit #${u.unit_number}`,
+                    kondisi: (u.kondisi || baseItem.statusKondisiFisik) as StatusKondisiFisik,
+                    catatan: u.catatan || '',
+                    updatedBy: u.updated_by_name || undefined,
+                    updatedAt: u.tanggal_verifikasi_lapangan || u.updated_at || undefined
+                  }))
+                };
+              });
+            }
+
+            const dbMedia = mediaByBantuanId.get(row.id);
+            if (dbMedia) {
+              if (dbMedia.FOTO_PENERIMA.length > 0) {
+                baseItem.fotoPenerimaList = dbMedia.FOTO_PENERIMA;
+                baseItem.fotoPenerimaUrl = dbMedia.FOTO_PENERIMA[0];
+              }
+              if (dbMedia.BUKTI_PENYALURAN_VENDOR.length > 0) {
+                baseItem.buktiPenyaluranVendorList = dbMedia.BUKTI_PENYALURAN_VENDOR;
+                baseItem.buktiPenyaluranVendorUrl = dbMedia.BUKTI_PENYALURAN_VENDOR[0];
+              }
+              if (dbMedia.BUKTI_SERAH_TERIMA_BAST.length > 0) {
+                baseItem.buktiSerahTerimaBastList = dbMedia.BUKTI_SERAH_TERIMA_BAST;
+                baseItem.buktiSerahTerimaBastUrl = dbMedia.BUKTI_SERAH_TERIMA_BAST[0];
+              }
+              if (dbMedia.FOTO_MONITORING.length > 0) {
+                baseItem.fotoMonitoringList = dbMedia.FOTO_MONITORING;
+                baseItem.fotoMonitoringUrl = dbMedia.FOTO_MONITORING[0];
+              }
+            }
+
+            return baseItem;
+          });
+
+          return {
+            success: true,
+            source: 'supabase',
+            data: {
+              items: mapped,
+              total: count ?? mapped.length,
+              page,
+              pageSize
+            }
+          };
+        }
+      } catch (err) {
+        console.warn('[bantuanRepository.list] Falling back to local storage:', err);
+      }
+    }
+
+    let all = StorageService.getBantuanList();
+    if (params?.tahun) all = all.filter(b => b.tahun === params.tahun);
+    if (params?.kabupatenKota) all = all.filter(b => b.kabupatenKota === params.kabupatenKota);
+    if (params?.statusTahap) all = all.filter(b => b.statusTahap === params.statusTahap);
+    if (params?.search?.trim()) {
+      const q = params.search.trim().toLowerCase();
+      all = all.filter(
+        b =>
+          b.namaPenerima.toLowerCase().includes(q) ||
+          b.id.toLowerCase().includes(q) ||
+          b.kabupatenKota.toLowerCase().includes(q)
+      );
+    }
+    const start = (page - 1) * pageSize;
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: {
+        items: all.slice(start, start + pageSize),
+        total: all.length,
+        page,
+        pageSize
+      }
+    };
+  },
+
+  async findByIdOrLegacyId(idOrLegacyId: string): Promise<RepositoryResult<BantuanItem | null>> {
+    const cleanId = idOrLegacyId.trim();
+    if (!cleanId) return { success: false, error: 'ID bantuan kosong.', source: 'local_fallback' };
+
+    const localMatch = StorageService.getBantuanList().find(b => b.id === cleanId) || null;
+
+    if (isSupabaseConfigured()) {
+      try {
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanId);
+        const query = supabase
+          .from('bantuan')
+          .select(BANTUAN_SELECT_COLUMNS)
+          .eq('is_deleted', false);
+
+        const { data, error } = isUuid
+          ? await query.or(`id.eq.${cleanId},legacy_id.eq.${cleanId}`).maybeSingle()
+          : await query.eq('legacy_id', cleanId).maybeSingle();
+
+        if (!error && data) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: mapDbRowToBantuanItem(data, localMatch || undefined)
+          };
+        }
+      } catch (err) {
+        console.warn('[bantuanRepository.findByIdOrLegacyId] Fallback to local:', err);
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: localMatch
+    };
+  },
+
+  async save(item: BantuanItem, actorName: string = 'Admin'): Promise<RepositoryResult<BantuanItem>> {
+    await StorageService.saveBantuan(item, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const payload = {
+          legacy_id: item.id,
+          nama_penerima: item.namaPenerima,
+          pic_asesmen: item.picAsesmen || actorName,
+          kategori_inisiatif: item.kategoriInisiatif || 'BI Driven',
+          status_asesmen: item.statusAsesmen || 'Disetujui',
+          alamat: item.alamat || '-',
+          kabupaten_kota: item.kabupatenKota || 'Kota Surabaya',
+          latitude: Number(item.latitude ?? -7.2575),
+          longitude: Number(item.longitude ?? 112.7521),
+          no_hp: item.noHp || null,
+          kategori_lembaga: item.kategoriLembaga || 'UMKM / Koperasi',
+          kategori_bantuan: item.kategoriBantuan || 'Pemberdayaan Masyarakat',
+          bentuk_bantuan: item.bentukBantuan || 'Barang',
+          jenis_barang: item.jenisBarang || null,
+          daftar_jenis_barang: item.daftarJenisBarang || null,
+          spesifikasi_barang_json: item.spesifikasiBarangList || [],
+          detail_bantuan: item.detailBantuan || '-',
+          qty: Math.max(1, Number(item.qty) || 1),
+          satuan: item.satuan || 'Unit',
+          vendor_penyedia: item.vendorPenyedia || null,
+          daftar_vendor_json: item.daftarVendor || [],
+          daftar_barang_vendor_json: item.daftarBarangVendor || [],
+          harga_satuan: Number(item.hargaSatuan || 0),
+          nominal_bantuan: Number(item.nominalBantuan || 0),
+          status_tahap: item.statusTahap || 'Pengadaan',
+          status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
+          catatan_kondisi_fisik: item.catatanKondisiFisik || null,
+          tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
+          tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
+          triwulan: item.triwulan || 'Q1',
+          tahun: Number(item.tahun) || new Date().getFullYear(),
+          drive_metadata: {
+            driveYearFolderId: item.driveYearFolderId,
+            driveYearFolderName: item.driveYearFolderName,
+            driveRecipientFolderId: item.driveRecipientFolderId,
+            driveRecipientFolderName: item.driveRecipientFolderName,
+            driveRecipientFolderUrl: item.driveRecipientFolderUrl,
+            driveUploadedPhotoMap: item.driveUploadedPhotoMap,
+            driveLastSyncedAt: item.driveLastSyncedAt
+          },
+          is_deleted: false,
+          deleted_at: null
+        };
+
+        const { data: savedRow, error } = await supabase
+          .from('bantuan')
+          .upsert(payload, { onConflict: 'legacy_id' })
+          .select('id')
+          .single();
+
+        if (!error && savedRow?.id) {
+          // Also keep child bantuan_items, bantuan_unit_satuan, and unit_qr_aliases synced
+          const bantuanUuid = savedRow.id;
+          const catalogItems = StorageService.extractItemCatalogForBantuan(item);
+          const itemRows: Record<string, unknown>[] = [];
+          const unitRows: Record<string, unknown>[] = [];
+          const aliasRows: Record<string, unknown>[] = [];
+
+          catalogItems.forEach((catItem, itemIdx) => {
+            const legacyItemId =
+              catItem.itemId || `${item.id}-ITM-${String(itemIdx + 1).padStart(2, '0')}`;
+            const itemUuid = deterministicUuidFromLegacyKey(
+              'bantuan_item',
+              `${item.id}::${legacyItemId}`
+            );
+            itemRows.push({
+              id: itemUuid,
+              legacy_id: legacyItemId,
+              bantuan_id: bantuanUuid,
+              unit_index: itemIdx + 1,
+              nama_barang: catItem.namaBarang,
+              jenis_barang: catItem.jenisBarang || null,
+              spesifikasi: catItem.spesifikasi || null,
+              qty: Math.max(1, catItem.qty || 1),
+              satuan: catItem.satuan || 'Unit',
+              harga_satuan: Number(item.hargaSatuan || 0),
+              vendor_penyedia: catItem.vendorPenyedia || item.vendorPenyedia || null,
+              kondisi: catItem.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
+              catatan: catItem.catatan || null,
+              kode_qr_range: catItem.kodeQrUnit || null,
+              updated_by_name: catItem.updatedBy || actorName
+            });
+
+            for (const unit of catItem.rincianUnit || []) {
+              const kodeUnit = (
+                unit.kodeQrUnit ||
+                `${item.id}-U${String(unit.globalUnitIndex).padStart(2, '0')}`
+              )
+                .trim()
+                .toUpperCase();
+              const unitUuid = deterministicUuidFromLegacyKey('unit_satuan', kodeUnit);
+
+              unitRows.push({
+                id: unitUuid,
+                legacy_unit_id: unit.unitId || `${legacyItemId}-U${unit.unitNumber}`,
+                bantuan_id: bantuanUuid,
+                item_id: itemUuid,
+                unit_number: Math.max(1, unit.unitNumber || 1),
+                global_unit_index: Math.max(1, unit.globalUnitIndex || 1),
+                kode_qr_unit: kodeUnit,
+                nama_unit: unit.namaUnit || catItem.namaBarang,
+                kondisi: unit.kondisi || item.statusKondisiFisik || 'Baik & Lengkap',
+                catatan: unit.catatan || null,
+                updated_by_name: unit.updatedBy || actorName
+              });
+
+              aliasRows.push({
+                id: deterministicUuidFromLegacyKey('qr_alias', kodeUnit),
+                qr_code: kodeUnit,
+                unit_id: unitUuid,
+                bantuan_id: bantuanUuid,
+                item_id: itemUuid,
+                is_primary: true,
+                status: 'ACTIVE'
+              });
+            }
+          });
+
+          if (itemRows.length > 0) {
+            await supabase.from('bantuan_items').upsert(itemRows, { onConflict: 'legacy_id' });
+          }
+          if (unitRows.length > 0) {
+            await supabase
+              .from('bantuan_unit_satuan')
+              .upsert(unitRows, { onConflict: 'kode_qr_unit' });
+          }
+          if (aliasRows.length > 0) {
+            await supabase.from('unit_qr_aliases').upsert(aliasRows, { onConflict: 'qr_code' });
+          }
+
+          return { success: true, data: item, source: 'supabase' };
+        }
+        return {
+          success: false,
+          data: item,
+          error: error?.message || 'Supabase upsert error',
+          source: 'local_fallback'
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          data: item,
+          error: err?.message || 'Supabase upsert error',
+          source: 'local_fallback'
+        };
+      }
+    }
+
+    return { success: true, data: item, source: 'local_fallback' };
+  },
+
+  /**
+   * Soft-deletes a bantuan record while preserving Google Drive archived photos permanently.
+   */
+  async softDelete(legacyId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
+    StorageService.deleteBantuan(legacyId, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase
+          .from('bantuan')
+          .update({ is_deleted: true, deleted_at: new Date().toISOString() })
+          .eq('legacy_id', legacyId);
+
+        if (!error) {
+          return { success: true, data: true, source: 'supabase' };
+        }
+        return { success: false, data: true, error: error.message, source: 'local_fallback' };
+      } catch (err: any) {
+        return { success: false, data: true, error: err?.message, source: 'local_fallback' };
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 2. BANTUAN ITEM REPOSITORY (Aligned with 0001 `bantuan_items`)
+// =============================================================================
+
+export const bantuanItemRepository = {
+  async listByBantuanId(bantuanLegacyId: string): Promise<RepositoryResult<KondisiItemBarang[]>> {
+    const localBantuan = StorageService.getBantuanList().find(b => b.id === bantuanLegacyId);
+    const localCatalog = localBantuan ? StorageService.extractItemCatalogForBantuan(localBantuan) : [];
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { data: parentRow } = await supabase
+          .from('bantuan')
+          .select('id')
+          .eq('legacy_id', bantuanLegacyId)
+          .maybeSingle();
+
+        if (parentRow?.id) {
+          const { data, error } = await supabase
+            .from('bantuan_items')
+            .select(
+              'id, legacy_id, unit_index, nama_barang, jenis_barang, spesifikasi, qty, satuan, vendor_penyedia, kondisi, catatan, kode_qr_range, updated_by_name, updated_at'
+            )
+            .eq('bantuan_id', parentRow.id)
+            .order('unit_index', { ascending: true });
+
+          if (!error && data && data.length > 0) {
+            return {
+              success: true,
+              source: 'supabase',
+              data: data.map((row: Record<string, any>, idx: number) => ({
+                itemId: row.legacy_id || `${bantuanLegacyId}-ITM-${String(idx + 1).padStart(2, '0')}`,
+                unitIndex: Number(row.unit_index || idx + 1),
+                namaBarang: row.nama_barang,
+                jenisBarang: row.jenis_barang || undefined,
+                spesifikasi: row.spesifikasi || undefined,
+                qty: Number(row.qty || 1),
+                satuan: row.satuan || 'Unit',
+                vendorPenyedia:
+                  row.vendor_penyedia || localBantuan?.vendorPenyedia || 'Vendor Rekanan EPML',
+                kondisi: (row.kondisi || localBantuan?.statusKondisiFisik || 'Baik & Lengkap') as StatusKondisiFisik,
+                catatan: row.catatan || undefined,
+                kodeQrUnit: row.kode_qr_range || undefined,
+                updatedBy: row.updated_by_name || undefined,
+                updatedAt: row.updated_at || undefined
+              }))
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('[bantuanItemRepository.listByBantuanId] Fallback to local:', err);
+      }
+    }
+
+    return { success: true, data: localCatalog, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 3. UNIT REPOSITORY (Aligned with 0001 `bantuan_unit_satuan`)
+// =============================================================================
+
+export const unitRepository = {
+  async listUnitsByBantuanId(bantuanLegacyId: string): Promise<RepositoryResult<KondisiUnitSatuan[]>> {
+    const localBantuan = StorageService.getBantuanList().find(b => b.id === bantuanLegacyId);
+    const localCatalog = localBantuan ? StorageService.extractItemCatalogForBantuan(localBantuan) : [];
+    const localUnits: KondisiUnitSatuan[] = localCatalog.flatMap(c => c.rincianUnit || []);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { data: parentRow } = await supabase
+          .from('bantuan')
+          .select('id')
+          .eq('legacy_id', bantuanLegacyId)
+          .maybeSingle();
+
+        if (parentRow?.id) {
+          const { data, error } = await supabase
+            .from('bantuan_unit_satuan')
+            .select(
+              'id, legacy_unit_id, unit_number, global_unit_index, kode_qr_unit, nama_unit, kondisi, catatan, updated_by_name, tanggal_verifikasi_lapangan, updated_at'
+            )
+            .eq('bantuan_id', parentRow.id)
+            .order('global_unit_index', { ascending: true });
+
+          if (!error && data && data.length > 0) {
+            return {
+              success: true,
+              source: 'supabase',
+              data: data.map((row: Record<string, any>) => ({
+                unitId: row.legacy_unit_id || row.id,
+                unitNumber: Number(row.unit_number),
+                globalUnitIndex: Number(row.global_unit_index),
+                kodeQrUnit: row.kode_qr_unit,
+                namaUnit: row.nama_unit || `${bantuanLegacyId} Unit #${row.global_unit_index}`,
+                kondisi: row.kondisi as StatusKondisiFisik,
+                catatan: row.catatan || '',
+                updatedBy: row.updated_by_name || undefined,
+                updatedAt: row.tanggal_verifikasi_lapangan || row.updated_at || undefined
+              }))
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('[unitRepository.listUnitsByBantuanId] Fallback to local:', err);
+      }
+    }
+
+    return { success: true, data: localUnits, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 4. QR REPOSITORY (Strict Exact Match, Aligned RPC Params, Offline Queue Sync)
+// =============================================================================
+
+export const qrRepository = {
+  async resolveQrCode(
+    rawInput: string,
+    customBantuanList?: BantuanItem[]
+  ): Promise<RepositoryResult<ResolvedQrResult | null>> {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) {
+      return {
+        success: false,
+        data: null,
+        error: 'Kode QR kosong.',
+        source: 'local_fallback'
+      };
+    }
+
+    const listToSearch = customBantuanList || StorageService.getBantuanList();
+
+    if (isSupabaseConfigured()) {
+      try {
+        const qrUnitLineMatch = trimmed.match(/Kode QR Unit:\s*(EPML-[A-Z0-9-]+-U\d+)/i);
+        const candidateCode = qrUnitLineMatch
+          ? qrUnitLineMatch[1].toUpperCase()
+          : trimmed.split(/\r?\n/)[0].trim().toUpperCase();
+
+        const { data: aliasRow, error: aliasError } = await supabase
+          .from('unit_qr_aliases')
+          .select('qr_code, status, unit_id, bantuan_id')
+          .eq('qr_code', candidateCode)
+          .eq('status', 'ACTIVE')
+          .maybeSingle();
+
+        if (!aliasError && aliasRow) {
+          const localResolved = StorageService.resolveScannedQrCode(trimmed, listToSearch);
+          if (localResolved) {
+            return {
+              success: true,
+              data: localResolved,
+              source: 'supabase'
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('[qrRepository.resolveQrCode] Supabase lookup error, using strict local resolver:', err);
+      }
+    }
+
+    const resolved = StorageService.resolveScannedQrCode(trimmed, listToSearch);
+    if (!resolved) {
+      return {
+        success: false,
+        data: null,
+        error: 'Kode QR tidak terdaftar atau nomor unit di luar jangkauan.',
+        source: 'local_fallback'
+      };
+    }
+
+    return {
+      success: true,
+      data: resolved,
+      source: 'local_fallback'
+    };
+  },
+
+  /**
+   * Calls `rpc_update_unit_condition_via_qr` with exact signature from 202611090001_epml_core_schema.sql.
+   */
+  async updateUnitConditionViaQr(params: {
+    qrCode: string;
+    bantuanId: string;
+    nomorUrut?: number;
+    updateMode?: QrRpcUpdateMode;
+    kondisiFisik: StatusKondisiFisik;
+    catatan: string;
+    photoUrls?: string[];
+    latitude?: number;
+    longitude?: number;
+    actorName: string;
+    explicitIdempotencyKey?: string;
+  }): Promise<RepositoryResult<{ queuedOffline: boolean; idempotencyKey: string }>> {
+    const minuteIso = new Date().toISOString().slice(0, 16);
+    const updateMode: QrRpcUpdateMode = params.updateMode || 'UPDATE_SATUAN_UNIT';
+    const idempotencyKey =
+      params.explicitIdempotencyKey ||
+      generateQrUpdateIdempotencyKey({
+        qrCode: params.qrCode,
+        kondisiFisik: params.kondisiFisik,
+        catatan: params.catatan,
+        timestampMinuteIso: minuteIso
+      });
+
+    const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+
+    if (!isOnline || !isSupabaseConfigured()) {
+      this.enqueueOfflineQrUpdate({
+        idempotencyKey,
+        qrCode: params.qrCode,
+        bantuanId: params.bantuanId,
+        nomorUrut: params.nomorUrut || 1,
+        updateMode,
+        kondisiFisik: params.kondisiFisik,
+        catatan: params.catatan,
+        photoUrls: params.photoUrls || [],
+        latitude: params.latitude,
+        longitude: params.longitude,
+        actorName: params.actorName,
+        queuedAt: new Date().toISOString(),
+        syncStatus: 'PENDING'
+      });
+
+      return {
+        success: true,
+        source: 'local_fallback',
+        data: { queuedOffline: true, idempotencyKey }
+      };
+    }
+
+    try {
+      const primaryPhoto = params.photoUrls && params.photoUrls.length > 0 ? params.photoUrls[0] : null;
+      const { error } = await supabase.rpc('rpc_update_unit_condition_via_qr', {
+        p_idempotency_key: idempotencyKey,
+        p_qr_code: params.qrCode.trim().toUpperCase(),
+        p_update_mode: updateMode,
+        p_new_kondisi: params.kondisiFisik,
+        p_catatan: params.catatan,
+        p_actor_name: params.actorName || 'PIC Lapangan',
+        p_foto_eviden_url: primaryPhoto
+      });
+
+      if (error) {
+        this.enqueueOfflineQrUpdate({
+          idempotencyKey,
+          qrCode: params.qrCode,
+          bantuanId: params.bantuanId,
+          nomorUrut: params.nomorUrut || 1,
+          updateMode,
+          kondisiFisik: params.kondisiFisik,
+          catatan: params.catatan,
+          photoUrls: params.photoUrls || [],
+          latitude: params.latitude,
+          longitude: params.longitude,
+          actorName: params.actorName,
+          queuedAt: new Date().toISOString(),
+          syncStatus: 'PENDING',
+          lastError: error.message
+        });
+        return {
+          success: true,
+          source: 'local_fallback',
+          data: { queuedOffline: true, idempotencyKey },
+          error: error.message
+        };
+      }
+
+      return {
+        success: true,
+        source: 'supabase',
+        data: { queuedOffline: false, idempotencyKey }
+      };
+    } catch (err: any) {
+      this.enqueueOfflineQrUpdate({
+        idempotencyKey,
+        qrCode: params.qrCode,
+        bantuanId: params.bantuanId,
+        nomorUrut: params.nomorUrut || 1,
+        updateMode,
+        kondisiFisik: params.kondisiFisik,
+        catatan: params.catatan,
+        photoUrls: params.photoUrls || [],
+        latitude: params.latitude,
+        longitude: params.longitude,
+        actorName: params.actorName,
+        queuedAt: new Date().toISOString(),
+        syncStatus: 'PENDING',
+        lastError: err?.message
+      });
+      return {
+        success: true,
+        source: 'local_fallback',
+        data: { queuedOffline: true, idempotencyKey }
+      };
+    }
+  },
+
+  getOfflineQueue(): QrOfflineQueueEntry[] {
+    try {
+      const raw = localStorage.getItem(QR_OFFLINE_QUEUE_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  enqueueOfflineQrUpdate(entry: QrOfflineQueueEntry): void {
+    const queue = this.getOfflineQueue();
+    const existingIdx = queue.findIndex(q => q.idempotencyKey === entry.idempotencyKey);
+    if (existingIdx >= 0) {
+      queue[existingIdx] = entry;
+    } else {
+      queue.push(entry);
+    }
+    localStorage.setItem(QR_OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(queue));
+  },
+
+  async flushOfflineQueue(): Promise<{ synced: number; failed: number; remaining: number }> {
+    const queue = this.getOfflineQueue();
+    const pending = queue.filter(q => q.syncStatus !== 'SYNCED');
+    if (pending.length === 0 || !isSupabaseConfigured()) {
+      return { synced: 0, failed: 0, remaining: pending.length };
+    }
+
+    let synced = 0;
+    let failed = 0;
+
+    for (const item of queue) {
+      if (item.syncStatus === 'SYNCED') continue;
+      try {
+        const primaryPhoto = item.photoUrls && item.photoUrls.length > 0 ? item.photoUrls[0] : null;
+        const { error } = await supabase.rpc('rpc_update_unit_condition_via_qr', {
+          p_idempotency_key: item.idempotencyKey,
+          p_qr_code: item.qrCode.trim().toUpperCase(),
+          p_update_mode: item.updateMode || 'UPDATE_SATUAN_UNIT',
+          p_new_kondisi: item.kondisiFisik,
+          p_catatan: item.catatan,
+          p_actor_name: item.actorName || 'PIC Lapangan',
+          p_foto_eviden_url: primaryPhoto
+        });
+        if (!error) {
+          item.syncStatus = 'SYNCED';
+          item.lastError = undefined;
+          synced++;
+        } else {
+          item.syncStatus = 'FAILED';
+          item.lastError = error.message;
+          failed++;
+        }
+      } catch (err: any) {
+        item.syncStatus = 'FAILED';
+        item.lastError = err?.message || 'Network error';
+        failed++;
+      }
+    }
+
+    const remainingQueue = queue.filter(q => q.syncStatus !== 'SYNCED');
+    localStorage.setItem(QR_OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(remainingQueue));
+    return { synced, failed, remaining: remainingQueue.length };
+  }
+};
+
+// =============================================================================
+// 5. VENDOR REPOSITORY (Aligned with 0001 `vendors`)
+// =============================================================================
+
+export const vendorRepository = {
+  async listVendors(): Promise<RepositoryResult<VendorItem[]>> {
+    const localVendors = StorageService.getVendors();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('vendors')
+          .select(
+            'id, legacy_id, nama_vendor, kategori_vendor, barang_jasa, lokasi, nama_pic, no_kontak, email, npwp, catatan, is_active, created_at, updated_at'
+          )
+          .eq('is_active', true)
+          .order('nama_vendor', { ascending: true });
+
+        if (!error && data && data.length > 0) {
+          const localMap = new Map(localVendors.map(v => [v.id, v]));
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((v: Record<string, any>) => {
+              const legacyKey = v.legacy_id || v.id;
+              const existing = localMap.get(legacyKey);
+              return {
+                id: legacyKey,
+                namaVendor: v.nama_vendor,
+                kategoriVendor: (v.kategori_vendor || 'PKP') as 'PKP' | 'Non-PKP',
+                barangJasa: v.barang_jasa || '',
+                lokasi: v.lokasi || '',
+                namaPic: v.nama_pic || '',
+                noKontak: v.no_kontak || '',
+                email: v.email || '',
+                npwp: v.npwp || '',
+                riwayatTransaksi: existing?.riwayatTransaksi || ([] as RiwayatTransaksiVendor[]),
+                catatan: v.catatan || '',
+                createdAt: v.created_at || new Date().toISOString(),
+                updatedAt: v.updated_at || new Date().toISOString()
+              };
+            })
+          };
+        }
+      } catch (err) {
+        console.warn('[vendorRepository.listVendors] Fallback to local:', err);
+      }
+    }
+    return { success: true, data: localVendors, source: 'local_fallback' };
+  },
+
+  async saveVendor(vendor: VendorItem, actorName: string = 'Admin'): Promise<RepositoryResult<VendorItem>> {
+    const saved = StorageService.saveVendor(vendor, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from('vendors').upsert(
+          {
+            legacy_id: saved.id,
+            nama_vendor: saved.namaVendor,
+            kategori_vendor: saved.kategoriVendor || 'PKP',
+            barang_jasa: saved.barangJasa || '-',
+            lokasi: saved.lokasi || '-',
+            nama_pic: saved.namaPic || '-',
+            no_kontak: saved.noKontak || '-',
+            email: saved.email || null,
+            npwp: saved.npwp || null,
+            catatan: saved.catatan || null,
+            is_active: true
+          },
+          { onConflict: 'legacy_id' }
+        );
+        if (!error) return { success: true, data: saved, source: 'supabase' };
+        return { success: false, data: saved, error: error.message, source: 'local_fallback' };
+      } catch (err: any) {
+        return { success: false, data: saved, error: err?.message, source: 'local_fallback' };
+      }
+    }
+
+    return { success: true, data: saved, source: 'local_fallback' };
+  },
+
+  async deleteVendor(vendorId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
+    StorageService.deleteVendor(vendorId, actorName);
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase
+          .from('vendors')
+          .update({ is_active: false })
+          .eq('legacy_id', vendorId);
+        if (!error) return { success: true, data: true, source: 'supabase' };
+      } catch {
+        // Fallback already completed
+      }
+    }
+    return { success: true, data: true, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 6. CALENDAR REPOSITORY (Aligned with 0001 `jadwal_survei_monitoring`)
+// =============================================================================
+
+export const calendarRepository = {
+  async listSchedules(): Promise<RepositoryResult<JadwalSurveiMonitoringItem[]>> {
+    const localSchedules = StorageService.getJadwalKalender();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('jadwal_survei_monitoring')
+          .select(
+            'id, legacy_id, legacy_bantuan_id, nama_penerima, kabupaten_kota, alamat, jenis_kegiatan, kategori_inisiatif, kategori_bantuan, tanggal, waktu_mulai, waktu_selesai, pic_pelaksana, tim_pendamping, status_jadwal, catatan_agenda, hasil_temuan, tampilkan_di_dashboard_atas, created_at, updated_at'
+          )
+          .order('tanggal', { ascending: true });
+
+        if (!error && data && data.length > 0) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((row: Record<string, any>) => ({
+              id: row.legacy_id || row.id,
+              bantuanId: row.legacy_bantuan_id || undefined,
+              namaPenerima: row.nama_penerima,
+              kabupatenKota: row.kabupaten_kota || 'Jawa Timur',
+              alamat: row.alamat || undefined,
+              jenisKegiatan: row.jenis_kegiatan || 'Monitoring Lapangan',
+              kategoriInisiatif: row.kategori_inisiatif || 'BI Driven',
+              kategoriBantuan: row.kategori_bantuan || undefined,
+              tanggal: row.tanggal,
+              waktuMulai: row.waktu_mulai || '09:00',
+              waktuSelesai: row.waktu_selesai || '12:00',
+              picPelaksana: row.pic_pelaksana || '',
+              timPendamping: row.tim_pendamping || undefined,
+              statusJadwal: row.status_jadwal || 'Terjadwal',
+              catatanAgenda: row.catatan_agenda || '',
+              hasilTemuan: row.hasil_temuan || undefined,
+              tampilkanDiDashboardAtas: row.tampilkan_di_dashboard_atas !== false,
+              createdAt: row.created_at || new Date().toISOString(),
+              updatedAt: row.updated_at || new Date().toISOString()
+            }))
+          };
+        }
+      } catch (err) {
+        console.warn('[calendarRepository.listSchedules] Fallback to local:', err);
+      }
+    }
+    return { success: true, data: localSchedules, source: 'local_fallback' };
+  },
+
+  async saveSchedule(
+    item: JadwalSurveiMonitoringItem,
+    actorName: string = 'Admin'
+  ): Promise<RepositoryResult<JadwalSurveiMonitoringItem>> {
+    const saved = StorageService.saveJadwalKalender(item, actorName);
+    if (isSupabaseConfigured()) {
+      try {
+        let bantuanUuid: string | null = null;
+        if (saved.bantuanId) {
+          const { data: parent } = await supabase
+            .from('bantuan')
+            .select('id')
+            .eq('legacy_id', saved.bantuanId)
+            .maybeSingle();
+          bantuanUuid = parent?.id || null;
+        }
+
+        const { error } = await supabase.from('jadwal_survei_monitoring').upsert(
+          {
+            legacy_id: saved.id,
+            bantuan_id: bantuanUuid,
+            legacy_bantuan_id: saved.bantuanId || null,
+            nama_penerima: saved.namaPenerima,
+            kabupaten_kota: saved.kabupatenKota || 'Jawa Timur',
+            alamat: saved.alamat || null,
+            jenis_kegiatan: saved.jenisKegiatan || 'Monitoring Lapangan',
+            kategori_inisiatif: saved.kategoriInisiatif || 'BI Driven',
+            kategori_bantuan: saved.kategoriBantuan || null,
+            tanggal: saved.tanggal,
+            waktu_mulai: saved.waktuMulai || '09:00',
+            waktu_selesai: saved.waktuSelesai || '12:00',
+            pic_pelaksana: saved.picPelaksana || actorName,
+            tim_pendamping: saved.timPendamping || null,
+            status_jadwal: saved.statusJadwal || 'Terjadwal',
+            catatan_agenda: saved.catatanAgenda || null,
+            hasil_temuan: saved.hasilTemuan || null,
+            tampilkan_di_dashboard_atas: saved.tampilkanDiDashboardAtas !== false
+          },
+          { onConflict: 'legacy_id' }
+        );
+        if (!error) return { success: true, data: saved, source: 'supabase' };
+      } catch {
+        // Fallback already persisted locally
+      }
+    }
+    return { success: true, data: saved, source: 'local_fallback' };
+  },
+
+  async deleteScheduleById(
+    scheduleId: string,
+    actorName: string = 'Admin'
+  ): Promise<RepositoryResult<boolean>> {
+    StorageService.deleteJadwalKalender(scheduleId, actorName);
+
+    if (isSupabaseConfigured()) {
+      try {
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
+            scheduleId
+          );
+        const query = supabase.from('jadwal_survei_monitoring').delete();
+        const { error } = isUuid
+          ? await query.eq('id', scheduleId)
+          : await query.eq('legacy_id', scheduleId);
+
+        if (!error) {
+          return { success: true, data: true, source: 'supabase' };
+        }
+      } catch (err) {
+        console.warn('[calendarRepository.deleteScheduleById] Fallback to local:', err);
+      }
+    }
+
+    return { success: true, data: true, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 7. MEDIA REPOSITORY (Supabase Storage `epml-evidence` + Local/Drive Fallback)
+// =============================================================================
+
+export const mediaRepository = {
+  /**
+   * Uploads evidence to private bucket `epml-evidence` and persists metadata to
+   * `media_assets` & `bantuan_media` using exact column names from 0001.
+   * Never deletes Google Drive files when DB records are removed.
+   */
+  async uploadEvidence(params: {
+    file: File;
+    bantuanLegacyId: string;
+    unitKode?: string;
+    kategoriMedia?: EpmlKategoriMedia;
+    urutan?: number;
+    driveFileId?: string;
+    driveWebViewLink?: string;
+  }): Promise<RepositoryResult<MediaAssetRecord>> {
+    const safeBantuanId = (params.bantuanLegacyId || 'GENERAL').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeName = params.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storagePath = `${safeBantuanId}/${params.unitKode || 'general'}/${Date.now()}_${safeName}`;
+    const kategoriMedia: EpmlKategoriMedia = params.kategoriMedia || 'FOTO_MONITORING';
+
+    const record: MediaAssetRecord = {
+      id: `media-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      storageBucket: EPML_STORAGE_BUCKET,
+      storagePath,
+      fileName: params.file.name,
+      mimeType: params.file.type || 'image/jpeg',
+      sizeBytes: params.file.size,
+      archiveStatus: params.driveFileId ? 'ARCHIVED_TO_DRIVE' : 'PENDING_DRIVE_SYNC',
+      driveFileId: params.driveFileId,
+      driveWebViewLink: params.driveWebViewLink,
+      createdAt: new Date().toISOString()
+    };
+
+    if (isSupabaseConfigured()) {
+      try {
+        const { error: uploadErr } = await supabase.storage
+          .from(EPML_STORAGE_BUCKET)
+          .upload(storagePath, params.file, {
+            cacheControl: '3600',
+            contentType: record.mimeType,
+            upsert: false
+          });
+
+        if (!uploadErr) {
+          const { data: signedData } = await supabase.storage
+            .from(EPML_STORAGE_BUCKET)
+            .createSignedUrl(storagePath, 60 * 60 * 24 * 7); // 7-day signed URL
+
+          if (signedData?.signedUrl) {
+            record.signedUrl = signedData.signedUrl;
+          }
+
+          const { data: assetRow, error: assetErr } = await supabase
+            .from('media_assets')
+            .insert({
+              storage_bucket: record.storageBucket,
+              storage_path: record.storagePath,
+              mime_type: record.mimeType,
+              file_size_bytes: record.sizeBytes,
+              drive_file_id: record.driveFileId || null,
+              drive_web_view_link: record.driveWebViewLink || null,
+              archive_status: record.archiveStatus
+            })
+            .select('id')
+            .single();
+
+          if (!assetErr && assetRow?.id) {
+            record.id = assetRow.id;
+            const { data: parentBantuan } = await supabase
+              .from('bantuan')
+              .select('id')
+              .eq('legacy_id', params.bantuanLegacyId)
+              .maybeSingle();
+
+            if (parentBantuan?.id) {
+              await supabase.from('bantuan_media').insert({
+                bantuan_id: parentBantuan.id,
+                media_id: assetRow.id,
+                kategori_media: kategoriMedia,
+                urutan: Math.min(7, Math.max(1, params.urutan || 1))
+              });
+            }
+          }
+
+          return { success: true, data: record, source: 'supabase' };
+        }
+
+        console.warn('[mediaRepository.uploadEvidence] Upload error, falling back to local DataURL:', uploadErr.message);
+      } catch (err) {
+        console.warn('[mediaRepository.uploadEvidence] Supabase storage fallback:', err);
+      }
+    }
+
+    return { success: true, data: record, source: 'local_fallback' };
+  },
+
+  /**
+   * High-level helper for UI components: uploads image to Supabase Storage `epml-evidence`
+   * when configured and returns a ready-to-render URL (Signed URL from Supabase, or DataURL fallback).
+   */
+  async uploadImageForUi(params: {
+    file: File;
+    bantuanLegacyId: string;
+    kategoriMedia: EpmlKategoriMedia;
+    unitKode?: string;
+    urutan?: number;
+  }): Promise<{ url: string; source: 'supabase' | 'local_fallback'; storagePath?: string }> {
+    if (isSupabaseConfigured()) {
+      const uploaded = await this.uploadEvidence(params);
+      if (uploaded.source === 'supabase' && uploaded.data?.signedUrl) {
+        return {
+          url: uploaded.data.signedUrl,
+          source: 'supabase',
+          storagePath: uploaded.data.storagePath
+        };
+      }
+    }
+
+    const dataUrl = await readFileAsDataUrl(params.file);
+    return {
+      url: dataUrl,
+      source: 'local_fallback'
+    };
+  },
+
+  async createSignedViewUrl(
+    storagePath: string,
+    expiresInSeconds: number = 3600
+  ): Promise<string | null> {
+    if (!isSupabaseConfigured() || !storagePath) return null;
+    try {
+      const { data, error } = await supabase.storage
+        .from(EPML_STORAGE_BUCKET)
+        .createSignedUrl(storagePath, expiresInSeconds);
+      if (error || !data?.signedUrl) return null;
+      return data.signedUrl;
+    } catch {
+      return null;
+    }
+  }
+};
+
+// =============================================================================
+// 8. ARTICLE REPOSITORY (Aligned with 0001 `artikel_berita`)
+// =============================================================================
+
+export const articleRepository = {
+  async listPublicPublished(): Promise<RepositoryResult<ArtikelItem[]>> {
+    const localArticles = StorageService.getArtikelList().filter(
+      a => !a.statusPublikasi || a.statusPublikasi === 'Published'
+    );
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('artikel_berita')
+          .select(
+            'id, legacy_id, judul, kategori, tanggal, kabupaten, ringkasan, isi_lengkap, gambar, penulis, status_publikasi, tampilkan_di_beranda, created_at, updated_at'
+          )
+          .eq('status_publikasi', 'Published')
+          .order('created_at', { ascending: false });
+
+        if (!error && data && data.length > 0) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((row: Record<string, any>) => ({
+              id: row.legacy_id || row.id,
+              judul: row.judul,
+              kategori: row.kategori || 'Informasi Umum',
+              tanggal: row.tanggal || row.created_at,
+              kabupaten: row.kabupaten || 'Jawa Timur',
+              ringkasan: row.ringkasan || '',
+              isiLengkap: row.isi_lengkap || '',
+              gambar: row.gambar || '',
+              penulis: row.penulis || 'Tim Humas BI Jatim',
+              statusPublikasi: (row.status_publikasi || 'Published') as 'Published' | 'Draft',
+              tampilkanDiBeranda: row.tampilkan_di_beranda !== false,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at
+            }))
+          };
+        }
+      } catch (err) {
+        console.warn('[articleRepository.listPublicPublished] Fallback to local:', err);
+      }
+    }
+    return { success: true, data: localArticles, source: 'local_fallback' };
+  },
+
+  async saveArticle(item: ArtikelItem, actorName: string = 'Admin'): Promise<RepositoryResult<ArtikelItem>> {
+    const saved = StorageService.saveArtikel(item, actorName);
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from('artikel_berita').upsert(
+          {
+            legacy_id: saved.id,
+            judul: saved.judul,
+            kategori: saved.kategori || 'Pemberdayaan Masyarakat',
+            tanggal: saved.tanggal || new Date().toISOString().slice(0, 10),
+            kabupaten: saved.kabupaten || 'Jawa Timur',
+            ringkasan: saved.ringkasan || '-',
+            isi_lengkap: saved.isiLengkap || null,
+            gambar: saved.gambar || '',
+            penulis: saved.penulis || actorName,
+            status_publikasi: saved.statusPublikasi || 'Published',
+            tampilkan_di_beranda: saved.tampilkanDiBeranda !== false
+          },
+          { onConflict: 'legacy_id' }
+        );
+        if (!error) return { success: true, data: saved, source: 'supabase' };
+      } catch {
+        // Fallback already persisted locally
+      }
+    }
+    return { success: true, data: saved, source: 'local_fallback' };
+  },
+
+  async deleteArticle(articleId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
+    StorageService.deleteArtikel(articleId, actorName);
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase
+          .from('artikel_berita')
+          .delete()
+          .eq('legacy_id', articleId);
+        if (!error) return { success: true, data: true, source: 'supabase' };
+      } catch {
+        // Fallback already persisted locally
+      }
+    }
+    return { success: true, data: true, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 9. CONFIG REPOSITORY (Safe Public View `v_public_landing_config`)
+// =============================================================================
+
+export const configRepository = {
+  async getPublicLandingConfig(): Promise<RepositoryResult<Partial<LandingPageConfig>>> {
+    const localConfig = StorageService.getLandingConfig();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('v_public_landing_config')
+          .select(
+            'id, hero_title, hero_subtitle, hero_media_mode, hero_slideshow_images, hero_video_url, navy_overlay_opacity, contact_email, contact_phone, office_address, google_maps_embed_url, tampilkan_kalender_di_dashboard_atas'
+          )
+          .maybeSingle();
+
+        if (!error && data) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: {
+              heroTitle: data.hero_title || localConfig.heroTitle,
+              heroSubtitle: data.hero_subtitle || localConfig.heroSubtitle,
+              heroMediaMode: (data.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
+              heroSlideshowImages:
+                Array.isArray(data.hero_slideshow_images) && data.hero_slideshow_images.length > 0
+                  ? data.hero_slideshow_images
+                  : localConfig.heroSlideshowImages,
+              heroVideoUrl: data.hero_video_url || localConfig.heroVideoUrl,
+              navyOverlayOpacity:
+                typeof data.navy_overlay_opacity === 'number'
+                  ? data.navy_overlay_opacity
+                  : localConfig.navyOverlayOpacity,
+              contactEmail: data.contact_email || localConfig.contactEmail,
+              contactPhone: data.contact_phone || localConfig.contactPhone,
+              officeAddress: data.office_address || localConfig.officeAddress,
+              googleMapsEmbedUrl: data.google_maps_embed_url || localConfig.googleMapsEmbedUrl,
+              tampilkanKalenderDiDashboardAtas:
+                typeof data.tampilkan_kalender_di_dashboard_atas === 'boolean'
+                  ? data.tampilkan_kalender_di_dashboard_atas
+                  : localConfig.tampilkanKalenderDiDashboardAtas
+            }
+          };
+        }
+      } catch (err) {
+        console.warn('[configRepository.getPublicLandingConfig] Fallback to local:', err);
+      }
+    }
+
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: {
+        heroTitle: localConfig.heroTitle,
+        heroSubtitle: localConfig.heroSubtitle,
+        heroSlideshowImages: localConfig.heroSlideshowImages
+      }
+    };
+  },
+
+  async getFullSystemConfig(): Promise<RepositoryResult<Partial<LandingPageConfig>>> {
+    const localConfig = StorageService.getLandingConfig();
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('system_configs')
+          .select(
+            'id, hero_title, hero_subtitle, hero_media_mode, hero_slideshow_images, hero_video_url, navy_overlay_opacity, total_pagu_tahunan, background_type, background_url, contact_email, contact_phone, office_address, google_maps_embed_url, third_party_logistics_enabled, logistics_api_endpoint, auto_whatsapp_notify, tampilkan_kalender_di_dashboard_atas, drive_config_json'
+          )
+          .eq('id', 'MAIN_CONFIG')
+          .maybeSingle();
+
+        if (!error && data) {
+          const driveCfg = (data.drive_config_json && typeof data.drive_config_json === 'object'
+            ? data.drive_config_json
+            : {}) as Record<string, any>;
+          return {
+            success: true,
+            source: 'supabase',
+            data: {
+              heroTitle: data.hero_title || localConfig.heroTitle,
+              heroSubtitle: data.hero_subtitle || localConfig.heroSubtitle,
+              heroMediaMode: (data.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
+              heroSlideshowImages:
+                Array.isArray(data.hero_slideshow_images) && data.hero_slideshow_images.length > 0
+                  ? data.hero_slideshow_images
+                  : localConfig.heroSlideshowImages,
+              heroVideoUrl: data.hero_video_url || localConfig.heroVideoUrl,
+              navyOverlayOpacity:
+                typeof data.navy_overlay_opacity === 'number'
+                  ? data.navy_overlay_opacity
+                  : localConfig.navyOverlayOpacity,
+              totalPaguTahunan:
+                Number(data.total_pagu_tahunan) > 0
+                  ? Number(data.total_pagu_tahunan)
+                  : localConfig.totalPaguTahunan,
+              backgroundType: (data.background_type || localConfig.backgroundType) as 'image' | 'video',
+              backgroundUrl: data.background_url || localConfig.backgroundUrl,
+              contactEmail: data.contact_email || localConfig.contactEmail,
+              contactPhone: data.contact_phone || localConfig.contactPhone,
+              officeAddress: data.office_address || localConfig.officeAddress,
+              googleMapsEmbedUrl: data.google_maps_embed_url || localConfig.googleMapsEmbedUrl,
+              thirdPartyLogisticsEnabled:
+                typeof data.third_party_logistics_enabled === 'boolean'
+                  ? data.third_party_logistics_enabled
+                  : localConfig.thirdPartyLogisticsEnabled,
+              logisticsApiEndpoint: data.logistics_api_endpoint || localConfig.logisticsApiEndpoint,
+              autoWhatsAppNotify:
+                typeof data.auto_whatsapp_notify === 'boolean'
+                  ? data.auto_whatsapp_notify
+                  : localConfig.autoWhatsAppNotify,
+              tampilkanKalenderDiDashboardAtas:
+                typeof data.tampilkan_kalender_di_dashboard_atas === 'boolean'
+                  ? data.tampilkan_kalender_di_dashboard_atas
+                  : localConfig.tampilkanKalenderDiDashboardAtas,
+              driveVideoFolderUrl: driveCfg.driveVideoFolderUrl || localConfig.driveVideoFolderUrl,
+              driveBackupFolderUrl: driveCfg.driveBackupFolderUrl || localConfig.driveBackupFolderUrl,
+              driveLastBackupFileId: driveCfg.driveLastBackupFileId || localConfig.driveLastBackupFileId,
+              driveLastBackupWebViewLink:
+                driveCfg.driveLastBackupWebViewLink || localConfig.driveLastBackupWebViewLink,
+              driveLastBackupAt: driveCfg.driveLastBackupAt || localConfig.driveLastBackupAt
+            }
+          };
+        }
+      } catch (err) {
+        console.warn('[configRepository.getFullSystemConfig] Fallback to public view/local:', err);
+      }
+    }
+
+    return this.getPublicLandingConfig();
+  },
+
+  async saveSystemConfig(
+    config: LandingPageConfig,
+    actorName: string = 'Admin'
+  ): Promise<RepositoryResult<LandingPageConfig>> {
+    StorageService.saveLandingConfig(config, actorName);
+    if (isSupabaseConfigured()) {
+      try {
+        const { error } = await supabase.from('system_configs').upsert(
+          {
+            id: 'MAIN_CONFIG',
+            hero_title: config.heroTitle,
+            hero_subtitle: config.heroSubtitle,
+            hero_media_mode: config.heroMediaMode || 'slideshow',
+            hero_slideshow_images: config.heroSlideshowImages || [],
+            hero_video_url: config.heroVideoUrl || null,
+            navy_overlay_opacity: config.navyOverlayOpacity ?? 65,
+            total_pagu_tahunan: Number(config.totalPaguTahunan || 0),
+            background_type: config.backgroundType || 'image',
+            background_url: config.backgroundUrl || null,
+            contact_email: config.contactEmail,
+            contact_phone: config.contactPhone,
+            office_address: config.officeAddress,
+            google_maps_embed_url: config.googleMapsEmbedUrl || null,
+            third_party_logistics_enabled: config.thirdPartyLogisticsEnabled !== false,
+            logistics_api_endpoint: config.logisticsApiEndpoint || null,
+            auto_whatsapp_notify: config.autoWhatsAppNotify !== false,
+            tampilkan_kalender_di_dashboard_atas: Boolean(config.tampilkanKalenderDiDashboardAtas),
+            drive_config_json: {
+              driveVideoFolderUrl: config.driveVideoFolderUrl,
+              driveBackupFolderUrl: config.driveBackupFolderUrl,
+              driveLastBackupFileId: config.driveLastBackupFileId,
+              driveLastBackupWebViewLink: config.driveLastBackupWebViewLink,
+              driveLastBackupAt: config.driveLastBackupAt
+            }
+          },
+          { onConflict: 'id' }
+        );
+        if (!error) return { success: true, data: config, source: 'supabase' };
+      } catch {
+        // Fallback already persisted locally
+      }
+    }
+    return { success: true, data: config, source: 'local_fallback' };
+  }
+};
+
+// =============================================================================
+// 10. AUDIT REPOSITORY (Aligned with 0001 `system_audit_logs`)
+// =============================================================================
+
+export const auditRepository = {
+  async listSystemAuditLogs(limit: number = 100): Promise<RepositoryResult<SystemAuditLog[]>> {
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase
+          .from('system_audit_logs')
+          .select('id, username, role, ip_address, aksi, target, detail, status, created_at')
+          .order('created_at', { ascending: false })
+          .limit(Math.min(500, Math.max(1, limit)));
+
+        if (!error && data && data.length > 0) {
+          return {
+            success: true,
+            source: 'supabase',
+            data: data.map((row: Record<string, any>) => ({
+              id: row.id,
+              timestamp: row.created_at
+                ? new Date(row.created_at).toLocaleString('id-ID') + ' WIB'
+                : '',
+              username: row.username || 'System',
+              role: row.role || 'Authenticated',
+              ipAddress: row.ip_address || 'Supabase RLS',
+              aksi: row.aksi,
+              target: row.target,
+              detail: row.detail,
+              status: (row.status || 'SUCCESS') as 'SUCCESS' | 'WARNING' | 'FAILED'
+            }))
+          };
+        }
+      } catch (err) {
+        console.warn('[auditRepository.listSystemAuditLogs] Fallback to local audit logs:', err);
+      }
+    }
+
+    const localLogs = StorageService.getAuditLogs().slice(0, limit);
+    return {
+      success: true,
+      source: 'local_fallback',
+      data: localLogs
+    };
+  }
+};

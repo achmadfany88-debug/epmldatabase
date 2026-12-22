@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { StorageService } from '../../services/storageService';
+import { AuthService } from '../../services/authService';
 import { UserAccount } from '../../types';
 import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, CheckCircle, Info } from 'lucide-react';
 
@@ -31,23 +32,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   const currentGeneratedOtp = StorageService.generateCurrentOtpCode();
 
-  const handleCredentialsSubmit = (e: React.FormEvent) => {
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
-    const res = StorageService.login(username, password);
-    if (!res.success) {
-      if (res.require2FA && res.user) {
-        setPendingUser(res.user);
-        setStep('2FA');
-        setOtpCode(currentGeneratedOtp);
-      } else {
-        setErrorMsg(res.error || 'Autentikasi gagal. Silakan periksa kembali data Anda.');
-      }
-    } else if (res.user) {
-      onLoginSuccess(res.user);
+    const authRes = await AuthService.signIn(username, password);
+    if (authRes.success && authRes.user) {
+      onLoginSuccess(authRes.user);
       onClose();
+      return;
     }
+
+    if (authRes.require2FA && authRes.user) {
+      setPendingUser(authRes.user);
+      setStep('2FA');
+      setOtpCode(currentGeneratedOtp);
+      return;
+    }
+
+    setErrorMsg(authRes.error || 'Autentikasi gagal. Silakan periksa kembali data Anda.');
   };
 
   const handle2FASubmit = (e: React.FormEvent) => {

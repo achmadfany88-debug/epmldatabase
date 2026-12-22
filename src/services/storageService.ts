@@ -70,23 +70,6 @@ export class StorageService {
    * Initialize local database if not present
    */
   static initDatabase(): void {
-    const CLEAN_ZERO_INIT_KEY = 'bi_epml_v4_clean_zero_seeded';
-    if (!localStorage.getItem(CLEAN_ZERO_INIT_KEY)) {
-      localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.VENDORS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.ARTIKEL, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.JADWAL_KALENDER, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
-      localStorage.setItem(STORAGE_KEYS.ANNUAL_PAGU, '0');
-      try {
-        const currentCfg = localStorage.getItem(STORAGE_KEYS.CONFIG);
-        const parsedCfg = currentCfg ? JSON.parse(currentCfg) : INITIAL_LANDING_CONFIG;
-        parsedCfg.totalPaguTahunan = 0;
-        localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(parsedCfg));
-      } catch {}
-      localStorage.setItem(CLEAN_ZERO_INIT_KEY, 'true');
-    }
-
     if (!localStorage.getItem(STORAGE_KEYS.BANTUAN)) {
       localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(INITIAL_BANTUAN));
     }
@@ -227,7 +210,7 @@ export class StorageService {
     }
 
     if (baseItems.length === 0) {
-      const parts = b.detailBantuan
+      const parts = (b.detailBantuan || '')
         .split(/\s*(?:&|\+|;)\s*/)
         .map(s => s.trim())
         .filter(Boolean);
@@ -464,6 +447,7 @@ export class StorageService {
   /**
    * Parses any scanned QR payload or entered QR code (e.g. "EPML-JTM-2025-004-U07" or "EPML-JTM-2025-004")
    * and resolves the exact BantuanItem, matched catalog item, and matched unit number.
+   * Strict Mode: Only exact QR codes or exact Bantuan IDs are accepted. Out-of-range units and fuzzy name matches are rejected.
    */
   static resolveScannedQrCode(
     rawInput: string,
@@ -479,60 +463,72 @@ export class StorageService {
     const clean = (rawInput || '').trim();
     if (!clean) return null;
 
-    // 1. Check if input contains a unit code pattern like EPML-JTM-2025-004-U02
-    const unitMatch = clean.match(/(EPML-[A-Z0-9-]+?)-U(\d+)/i);
     let targetBantuanId = '';
-    let requestedGlobalUnit = 1;
+    let requestedGlobalUnit: number | null = null;
+    let explicitQrUnitCode: string | null = null;
 
-    if (unitMatch) {
-      targetBantuanId = unitMatch[1].toUpperCase();
-      requestedGlobalUnit = Math.max(1, parseInt(unitMatch[2], 10) || 1);
+    // 1. Check multi-line official QR Sticker Payload first
+    const qrUnitLineMatch = clean.match(/Kode QR Unit:\s*(EPML-[A-Z0-9-]+-U\d+)/i);
+    const idBantuanLineMatch = clean.match(/ID Bantuan:\s*(EPML-[A-Z0-9-]+)/i);
+
+    if (qrUnitLineMatch) {
+      explicitQrUnitCode = qrUnitLineMatch[1].toUpperCase();
+      const parts = explicitQrUnitCode.match(/^(EPML-[A-Z0-9-]+?)-U(\d+)$/i);
+      if (!parts) return null;
+      targetBantuanId = parts[1].toUpperCase();
+      requestedGlobalUnit = parseInt(parts[2], 10);
+      if (isNaN(requestedGlobalUnit) || requestedGlobalUnit < 1) return null;
+      if (idBantuanLineMatch && idBantuanLineMatch[1].toUpperCase() !== targetBantuanId) {
+        return null; // Mismatched payload tampering
+      }
     } else {
-      const idMatch = clean.match(/(EPML-[A-Z0-9-]+)/i);
-      if (idMatch) {
-        targetBantuanId = idMatch[1].toUpperCase();
+      // 2. Direct single-line code input: must be exact unit code (EPML-...-U01) or exact Bantuan ID (EPML-...)
+      const exactUnitMatch = clean.match(/^(EPML-[A-Z0-9-]+?)-U(\d+)$/i);
+      const exactBantuanMatch = clean.match(/^(EPML-[A-Z0-9-]+)$/i);
+
+      if (exactUnitMatch) {
+        targetBantuanId = exactUnitMatch[1].toUpperCase();
+        requestedGlobalUnit = parseInt(exactUnitMatch[2], 10);
+        explicitQrUnitCode = `${targetBantuanId}-U${String(requestedGlobalUnit).padStart(2, '0')}`;
+        if (isNaN(requestedGlobalUnit) || requestedGlobalUnit < 1) return null;
+      } else if (exactBantuanMatch && !/-U\d+$/i.test(clean)) {
+        targetBantuanId = exactBantuanMatch[1].toUpperCase();
+        requestedGlobalUnit = 1;
+      } else {
+        // Reject unknown format or fuzzy text
+        return null;
       }
     }
 
-    let foundBantuan = bantuanList.find(
-      b =>
-        b.id.toUpperCase() === targetBantuanId ||
-        b.id.toLowerCase() === clean.toLowerCase() ||
-        b.namaPenerima.toLowerCase().includes(clean.toLowerCase())
+    // Exact match on Bantuan ID only (no fuzzy namaPenerima or prefix matching)
+    const foundBantuan = bantuanList.find(
+      b => b.id.toUpperCase() === targetBantuanId
     );
-
-    if (!foundBantuan && targetBantuanId) {
-      foundBantuan = bantuanList.find(b =>
-        targetBantuanId.startsWith(b.id.toUpperCase())
-      );
-    }
 
     if (!foundBantuan) return null;
 
     const catalogItems = this.extractItemCatalogForBantuan(foundBantuan);
     const totalRecipientUnits = this.getTotalUnitsCount(foundBantuan);
-    const clampedGlobalUnit = Math.max(
-      1,
-      Math.min(totalRecipientUnits, requestedGlobalUnit)
-    );
 
-    // Find which catalog item & unit corresponds to clampedGlobalUnit
-    let matchedItem = catalogItems[0];
-    let matchedUnit: KondisiUnitSatuan =
-      catalogItems[0]?.rincianUnit?.[0] || {
-        unitId: `${foundBantuan.id}-ITM-1-U1`,
-        unitNumber: 1,
-        globalUnitIndex: 1,
-        kodeQrUnit: `${foundBantuan.id}-U01`,
-        namaUnit: `${foundBantuan.detailBantuan} — Unit #1`,
-        kondisi: foundBantuan.statusKondisiFisik,
-        catatan: foundBantuan.catatanKondisiFisik || ''
-      };
+    // Reject out-of-range unit index strictly (never clamp to totalRecipientUnits)
+    if (
+      requestedGlobalUnit === null ||
+      requestedGlobalUnit < 1 ||
+      requestedGlobalUnit > totalRecipientUnits
+    ) {
+      return null;
+    }
+
+    // Locate the exact catalog item & unit matching requestedGlobalUnit
+    let matchedItem: KondisiItemBarang | null = null;
+    let matchedUnit: KondisiUnitSatuan | null = null;
 
     for (const catItem of catalogItems) {
       if (catItem.rincianUnit && catItem.rincianUnit.length > 0) {
         const foundU = catItem.rincianUnit.find(
-          ru => ru.globalUnitIndex === clampedGlobalUnit
+          ru =>
+            ru.globalUnitIndex === requestedGlobalUnit &&
+            (!explicitQrUnitCode || ru.kodeQrUnit.toUpperCase() === explicitQrUnitCode)
         );
         if (foundU) {
           matchedItem = catItem;
@@ -542,10 +538,14 @@ export class StorageService {
       }
     }
 
+    if (!matchedItem || !matchedUnit) {
+      return null;
+    }
+
     return {
       bantuan: foundBantuan,
       catalogItems,
-      globalUnitIndex: clampedGlobalUnit,
+      globalUnitIndex: requestedGlobalUnit,
       totalRecipientUnits,
       matchedItem,
       matchedUnit
@@ -1167,21 +1167,9 @@ export class StorageService {
 
       const normalized = parsed.map(u => {
         let email = u.email || '';
-        // Migrate legacy dummy @bi.go.id / @mitra-bi.id emails to @gmail.com
-        if (email === 'admin.epml@bi.go.id') {
-          email = 'admin.epml@gmail.com';
-          needsSave = true;
-        } else if (email === 'dimas.w@bi.go.id') {
-          email = 'dimas.wicaksono@gmail.com';
-          needsSave = true;
-        } else if (email === 'endang.astuti@bi.go.id') {
-          email = 'endang.astuti@gmail.com';
-          needsSave = true;
-        } else if (email === 'bagus.p@mitra-bi.id') {
-          email = 'bagus.prasetyo@gmail.com';
-          needsSave = true;
-        } else if (email.endsWith('@bi.go.id') || email.endsWith('@mitra-bi.id')) {
-          email = email.replace(/@(mitra-)?bi\.(go\.)?id$/i, '@gmail.com');
+        // Preserve official @bi.go.id emails and valid institutional addresses
+        if (!email.includes('@')) {
+          email = `${u.username.toLowerCase()}@bi.go.id`;
           needsSave = true;
         }
 
@@ -1541,34 +1529,41 @@ export class StorageService {
       list = [];
     }
     const target = list.find(j => j.id === id);
-    const linkedBantuanId = target?.bantuanId || (id.startsWith('JDW-AUTO-') ? id.replace('JDW-AUTO-', '') : null);
+    if (!target) return false;
 
-    // If linked to a BantuanItem, clear tanggalJadwalMonitoring so it is never recreated by auto-sync
+    const linkedBantuanId =
+      target.bantuanId || (id.startsWith('JDW-AUTO-') ? id.replace('JDW-AUTO-', '') : null);
+
+    // Only delete the exact schedule selected by id; keep any other schedules for the same bantuanId intact
+    const filtered = list.filter(j => j.id !== id);
+    localStorage.setItem(STORAGE_KEYS.JADWAL_KALENDER, JSON.stringify(filtered));
+
+    // Only clear tanggalJadwalMonitoring on BantuanItem if no other schedule remains for that bantuanId
     if (linkedBantuanId) {
-      try {
-        const bList = this.getBantuanList();
-        const bIdx = bList.findIndex(b => b.id === linkedBantuanId);
-        if (bIdx >= 0 && bList[bIdx].tanggalJadwalMonitoring) {
-          bList[bIdx] = {
-            ...bList[bIdx],
-            tanggalJadwalMonitoring: undefined
-          };
-          localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(bList));
+      const remainingForBantuan = filtered.filter(j => j.bantuanId === linkedBantuanId);
+      if (remainingForBantuan.length === 0) {
+        try {
+          const bList = this.getBantuanList();
+          const bIdx = bList.findIndex(b => b.id === linkedBantuanId);
+          if (bIdx >= 0 && bList[bIdx].tanggalJadwalMonitoring) {
+            bList[bIdx] = {
+              ...bList[bIdx],
+              tanggalJadwalMonitoring: undefined
+            };
+            localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(bList));
+          }
+        } catch (err) {
+          console.error('Failed to unlink bantuan tanggalJadwalMonitoring on delete:', err);
         }
-      } catch (err) {
-        console.error('Failed to unlink bantuan tanggalJadwalMonitoring on delete:', err);
       }
     }
-
-    const filtered = list.filter(j => j.id !== id && (!linkedBantuanId || j.bantuanId !== linkedBantuanId));
-    localStorage.setItem(STORAGE_KEYS.JADWAL_KALENDER, JSON.stringify(filtered));
 
     this.logAudit({
       username: actor,
       role: 'Administrator',
       aksi: 'DELETE_JADWAL_KALENDER',
-      target: target ? `${target.jenisKegiatan} - ${target.namaPenerima}` : id,
-      detail: `Menghapus jadwal kalender survei/monitoring: ${target?.namaPenerima || id} (${target?.tanggal || '-'}).`,
+      target: `${target.jenisKegiatan} - ${target.namaPenerima}`,
+      detail: `Menghapus jadwal kalender survei/monitoring [${id}]: ${target.namaPenerima} (${target.tanggal || '-'}).`,
       status: 'WARNING'
     });
     return true;
@@ -1775,6 +1770,26 @@ export class StorageService {
 
   // --- BACKUP & RESTORE / GOOGLE DRIVE ---
 
+  /**
+   * Computes deterministic FNV-1a 64-bit / hex checksum for synchronous backup integrity verification.
+   */
+  static computeBackupChecksum(canonicalPayload: string): string {
+    let h1 = 0xdeadbeef ^ canonicalPayload.length;
+    let h2 = 0x41c6ce57 ^ canonicalPayload.length;
+    for (let i = 0, ch; i < canonicalPayload.length; i++) {
+      ch = canonicalPayload.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (
+      'epml-v2.1-' +
+      (h2 >>> 0).toString(16).padStart(8, '0') +
+      (h1 >>> 0).toString(16).padStart(8, '0')
+    );
+  }
+
   static generateFullBackupPayload(): string {
     let customMapRegions = null;
     let customBaseMap = null;
@@ -1785,31 +1800,113 @@ export class StorageService {
       if (savedMap) customBaseMap = JSON.parse(savedMap);
     } catch {}
 
+    const bantuanList = this.getBantuanList();
+    const vendors = this.getVendors();
+    const artikels = this.getArtikelList();
+    const jadwals = this.getJadwalKalender();
+    const annualPagu = this.getAnnualPagu();
+    const auditLogs = this.getAuditLogs();
+
+    // Strict allowlist of non-secret user profile fields (NEVER export password or secret2FA)
+    const sanitizedUsers = this.getUsers().map(u => ({
+      id: u.id,
+      username: u.username,
+      namaLengkap: u.namaLengkap,
+      email: u.email,
+      role: u.role,
+      allowedMenus: u.allowedMenus || [],
+      isEmailVerified: Boolean(u.isEmailVerified),
+      twoFactorEnabled: Boolean(u.twoFactorEnabled),
+      lastLogin: u.lastLogin,
+      createdAt: u.createdAt
+    }));
+
+    const config = this.getLandingConfig();
+
+    const corePayload = {
+      bantuanList,
+      vendors,
+      artikels,
+      jadwals,
+      annualPagu,
+      users: sanitizedUsers,
+      config,
+      customMapRegions,
+      customBaseMap,
+      auditLogs
+    };
+
+    const canonicalStr = JSON.stringify(corePayload);
+    const checksum = this.computeBackupChecksum(canonicalStr);
+
     const backupData = {
       backupTimestamp: new Date().toISOString(),
       institution: 'Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur',
       program: 'EPML (Edukasi, Pemberdayaan Masyarakat, dan Lingkungan)',
-      version: '2.5.0',
-      bantuanList: this.getBantuanList(),
-      vendors: this.getVendors(),
-      artikels: this.getArtikelList(),
-      jadwals: this.getJadwalKalender(),
-      annualPagu: this.getAnnualPagu(),
-      users: this.getUsers().map(u => ({ ...u, secret2FA: undefined })), // Sensitive data protection
-      config: this.getLandingConfig(),
-      customMapRegions,
-      customBaseMap,
-      auditLogs: this.getAuditLogs().slice(0, 50)
+      version: '2.1.0',
+      schemaVersion: '202611090001_epml_core_schema',
+      backupType: 'OPERATIONAL_SNAPSHOT_WITH_MANIFEST',
+      notice:
+        'Cadangan ini mencakup seluruh data operasional JSON dan profil pengguna non-rahasia. Kredensial autentikasi (password/OTP) dan blob video lokal IndexedDB tidak disertakan demi keamanan.',
+      manifest: {
+        bantuanCount: bantuanList.length,
+        totalUnitsCount: bantuanList.reduce((acc, b) => acc + this.getTotalUnitsCount(b), 0),
+        totalNominalBantuan: bantuanList.reduce((acc, b) => acc + (Number(b.nominalBantuan) || 0), 0),
+        vendorsCount: vendors.length,
+        artikelsCount: artikels.length,
+        jadwalsCount: jadwals.length,
+        usersCount: sanitizedUsers.length,
+        auditLogsCount: auditLogs.length,
+        hasCustomMapRegions: Boolean(customMapRegions),
+        hasCustomBaseMap: Boolean(customBaseMap),
+        excludesBinaryIndexedDbVideo: true,
+        excludesUserSecrets: true
+      },
+      checksum,
+      ...corePayload
     };
     return JSON.stringify(backupData, null, 2);
   }
 
-  static restoreFromBackupPayload(jsonContent: string, actor = 'Admin'): { success: boolean; message: string; count?: number } {
+  static restoreFromBackupPayload(jsonContent: string, actor = 'Admin'): { success: boolean; message: string; count?: number; warnings?: string[] } {
     try {
       const data = JSON.parse(jsonContent);
       if (!data.bantuanList || !Array.isArray(data.bantuanList)) {
         return { success: false, message: 'Format file cadangan tidak valid (tidak ditemukan array bantuanList).' };
       }
+
+      const warnings: string[] = [];
+
+      // Validate checksum if present in v2.1+ backup files
+      if (data.checksum) {
+        const corePayload = {
+          bantuanList: data.bantuanList,
+          vendors: data.vendors,
+          artikels: data.artikels,
+          jadwals: data.jadwals,
+          annualPagu: data.annualPagu,
+          users: data.users,
+          config: data.config,
+          customMapRegions: data.customMapRegions ?? null,
+          customBaseMap: data.customBaseMap ?? null,
+          auditLogs: data.auditLogs
+        };
+        const expectedChecksum = this.computeBackupChecksum(JSON.stringify(corePayload));
+        if (expectedChecksum !== data.checksum) {
+          return {
+            success: false,
+            message: 'Verifikasi integritas gagal: Checksum file cadangan tidak cocok (file rusak atau telah dimodifikasi di luar sistem).'
+          };
+        }
+      } else {
+        warnings.push('File cadangan berasal dari versi lama (tanpa manifest/checksum).');
+      }
+
+      // Take read-only safety snapshot before overwriting
+      try {
+        const currentSnapshot = this.generateFullBackupPayload();
+        localStorage.setItem('bi_epml_pre_restore_snapshot_v1', currentSnapshot);
+      } catch {}
 
       localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(data.bantuanList));
       if (data.vendors && Array.isArray(data.vendors)) {
@@ -1820,6 +1917,27 @@ export class StorageService {
       }
       if (data.jadwals && Array.isArray(data.jadwals)) {
         localStorage.setItem(STORAGE_KEYS.JADWAL_KALENDER, JSON.stringify(data.jadwals));
+      }
+      if (data.users && Array.isArray(data.users)) {
+        // Restore non-secret profile fields while preserving any existing local passwords if needed for legacy fallback
+        const existingUsers = this.getUsers();
+        const mergedUsers: UserAccount[] = data.users.map((u: Partial<UserAccount>) => {
+          const prev = existingUsers.find(eu => eu.id === u.id || eu.username === u.username);
+          return {
+            id: u.id || `USR-${Date.now()}`,
+            username: u.username || 'User',
+            namaLengkap: u.namaLengkap || u.username || 'User',
+            email: u.email || '',
+            role: u.role || 'PIC Asesmen & Lapangan',
+            allowedMenus: u.allowedMenus || prev?.allowedMenus || [],
+            isEmailVerified: u.isEmailVerified ?? true,
+            twoFactorEnabled: u.twoFactorEnabled ?? false,
+            lastLogin: u.lastLogin || prev?.lastLogin,
+            createdAt: u.createdAt || prev?.createdAt || new Date().toISOString().slice(0, 10),
+            password: prev?.password // Never import password from external JSON
+          };
+        });
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(mergedUsers));
       }
       if (data.customMapRegions && Array.isArray(data.customMapRegions)) {
         localStorage.setItem('epml_jatim_custom_map_regions_v2', JSON.stringify(data.customMapRegions));
@@ -1839,14 +1957,15 @@ export class StorageService {
         role: 'Super Admin',
         aksi: 'RESTORE_DATABASE',
         target: 'Database Cadangan',
-        detail: `Pemulihan data cadangan berhasil: ${data.bantuanList.length} entri bantuan, jadwal kalender, dan peta kewilayahan dipulihkan.`,
+        detail: `Pemulihan data cadangan berhasil: ${data.bantuanList.length} entri bantuan, jadwal kalender, profil non-rahasia, dan peta kewilayahan dipulihkan.`,
         status: 'SUCCESS'
       });
 
       return {
         success: true,
-        message: `Pemulihan data cadangan berhasil! Sebanyak ${data.bantuanList.length} data bantuan, jadwal, dan konfigurasi sistem serta peta telah dipulihkan.`,
-        count: data.bantuanList.length
+        message: `Pemulihan data cadangan berhasil! Sebanyak ${data.bantuanList.length} data bantuan, jadwal, profil pengguna (tanpa kredensial rahasia), dan konfigurasi peta telah dipulihkan. Catatan: Video lokal IndexedDB dan kredensial login dikelola secara terpisah.`,
+        count: data.bantuanList.length,
+        warnings
       };
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);

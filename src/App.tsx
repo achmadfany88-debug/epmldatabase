@@ -5,6 +5,17 @@
 
 import React, { useState, useEffect } from 'react';
 import { StorageService } from './services/storageService';
+import { AuthService } from './services/authService';
+import { isSupabaseConfigured } from './utils/supabase';
+import {
+  bantuanRepository,
+  vendorRepository,
+  calendarRepository,
+  articleRepository,
+  configRepository,
+  auditRepository,
+  qrRepository
+} from './services/repositories';
 import { syncRecipientPhotosToGoogleDrive } from './services/googleDriveService';
 import { 
   AnomaliDistribusi, 
@@ -114,6 +125,48 @@ export default function App() {
     }
   }, [darkMode]);
 
+  // Non-destructive read hydration from Supabase when configured (never overwrites/clears localStorage)
+  const hydrateFromSupabase = async (includeAuthenticatedTables = false) => {
+    if (!isSupabaseConfigured()) return;
+
+    const [bantuanRes, vendorRes, calendarRes, articleRes, configRes] = await Promise.all([
+      bantuanRepository.list({ page: 1, pageSize: 200 }),
+      vendorRepository.listVendors(),
+      calendarRepository.listSchedules(),
+      articleRepository.listPublicPublished(),
+      includeAuthenticatedTables
+        ? configRepository.getFullSystemConfig()
+        : configRepository.getPublicLandingConfig()
+    ]);
+
+    if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
+      setBantuanList(bantuanRes.data.items);
+    }
+    if (vendorRes.source === 'supabase' && vendorRes.data && vendorRes.data.length > 0) {
+      setVendorList(vendorRes.data);
+    }
+    if (calendarRes.source === 'supabase' && calendarRes.data && calendarRes.data.length > 0) {
+      setJadwalKalender(calendarRes.data);
+    }
+    if (articleRes.source === 'supabase' && articleRes.data && articleRes.data.length > 0) {
+      setArtikelList(articleRes.data);
+    }
+    if (configRes.source === 'supabase' && configRes.data) {
+      setLandingConfig(prev => ({ ...prev, ...configRes.data }));
+    }
+
+    if (includeAuthenticatedTables) {
+      const auditRes = await auditRepository.listSystemAuditLogs(150);
+      if (auditRes.source === 'supabase' && auditRes.data && auditRes.data.length > 0) {
+        setAuditLogs(auditRes.data);
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void qrRepository.flushOfflineQueue();
+    }
+  };
+
   // Auto-generate QR codes for all initial/existing items & hydrate uploaded hero video on load
   useEffect(() => {
     StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
@@ -124,6 +177,13 @@ export default function App() {
         setLandingConfig(hydratedConfig);
       }
     });
+
+    if (isSupabaseConfigured()) {
+      void AuthService.getCurrentUser().then(activeUser => {
+        if (activeUser) setCurrentUser(activeUser);
+        void hydrateFromSupabase(Boolean(activeUser));
+      });
+    }
   }, []);
 
   const toggleDarkMode = () => {
@@ -175,12 +235,13 @@ export default function App() {
     setCurrentUser(user);
     setCurrentView('admin');
     handleRefreshData();
+    void hydrateFromSupabase(true);
     showPushToast(`Selamat datang, ${user.namaLengkap}! Akses Administrator EPML aktif.`);
   };
 
   // Logout handler
-  const handleLogout = () => {
-    StorageService.logout();
+  const handleLogout = async () => {
+    await AuthService.signOut();
     setCurrentUser(null);
     setCurrentView('home');
     showPushToast('Anda telah keluar dari sesi administrator.');
@@ -189,7 +250,7 @@ export default function App() {
   // Save Bantuan item
   const handleSaveBantuan = async (item: BantuanItem) => {
     const isNew = !bantuanList.some(b => b.id === item.id);
-    await StorageService.saveBantuan(item, currentUser?.namaLengkap || 'Admin');
+    await bantuanRepository.save(item, currentUser?.namaLengkap || 'Admin');
     handleRefreshData();
     showPushToast(
       isNew
@@ -333,6 +394,7 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onRefreshData={handleRefreshData}
+            onHydrateFromSupabase={() => hydrateFromSupabase(true)}
             onOpenCreateBantuan={() => {
               setEditingBantuan(null);
               setIsBantuanFormOpen(true);
@@ -356,18 +418,32 @@ export default function App() {
             jadwalList={jadwalKalender}
             bantuanList={bantuanList}
             mode="full_page"
-            canEdit={false}
+            canEdit={Boolean(
+              currentUser &&
+                currentUser.role !== 'Viewer' &&
+                currentUser.role !== 'Auditor'
+            )}
+            actorName={currentUser?.namaLengkap || 'PIC Lapangan'}
             showOnTopDashboard={landingConfig.tampilkanKalenderDiDashboardAtas !== false}
-            onToggleShowOnTopDashboard={currentUser ? show => {
-              const updatedConfig: LandingPageConfig = {
-                ...landingConfig,
-                tampilkanKalenderDiDashboardAtas: show
-              };
-              StorageService.saveLandingConfig(updatedConfig, currentUser?.namaLengkap || 'Admin');
-              setLandingConfig(updatedConfig);
-            } : undefined}
+            onToggleShowOnTopDashboard={
+              currentUser &&
+              currentUser.role !== 'Viewer' &&
+              currentUser.role !== 'Auditor'
+                ? show => {
+                    const updatedConfig: LandingPageConfig = {
+                      ...landingConfig,
+                      tampilkanKalenderDiDashboardAtas: show
+                    };
+                    void configRepository.saveSystemConfig(
+                      updatedConfig,
+                      currentUser?.namaLengkap || 'Admin'
+                    );
+                    setLandingConfig(updatedConfig);
+                  }
+                : undefined
+            }
             onSaveJadwal={item => {
-              StorageService.saveJadwalKalender(
+              void calendarRepository.saveSchedule(
                 item,
                 currentUser?.namaLengkap || 'PIC Lapangan'
               );
@@ -377,7 +453,7 @@ export default function App() {
               showPushToast(`Jadwal kalender "${item.jenisKegiatan} - ${item.namaPenerima}" berhasil disimpan.`);
             }}
             onDeleteJadwal={id => {
-              StorageService.deleteJadwalKalender(
+              void calendarRepository.deleteScheduleById(
                 id,
                 currentUser?.namaLengkap || 'Admin'
               );
@@ -398,6 +474,7 @@ export default function App() {
         ) : currentView === 'scan_qr' ? (
           <ScanQrSubPage
             bantuanList={bantuanList}
+            currentUser={currentUser}
             onBackToHome={() => {
               setCurrentView('home');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -468,11 +545,17 @@ export default function App() {
         isOpen={!!selectedDetailBantuan}
         onClose={() => setSelectedDetailBantuan(null)}
         bantuan={selectedDetailBantuan}
-        onEdit={item => {
-          setSelectedDetailBantuan(null);
-          setEditingBantuan(item);
-          setIsBantuanFormOpen(true);
-        }}
+        onEdit={
+          currentUser &&
+          currentUser.role !== 'Viewer' &&
+          currentUser.role !== 'Auditor'
+            ? item => {
+                setSelectedDetailBantuan(null);
+                setEditingBantuan(item);
+                setIsBantuanFormOpen(true);
+              }
+            : undefined
+        }
         onOpenWhatsApp={item => setWhatsAppBantuan(item)}
         onOpenQrScanner={bantuanId => {
           setQrScannerBantuanId(bantuanId || selectedDetailBantuan?.id);

@@ -6,6 +6,23 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { StorageService } from '../../services/storageService';
 import {
+  SupabaseService,
+  SupabaseConnectionStatus,
+  EPML_STORAGE_BUCKET
+} from '../../services/supabaseService';
+import {
+  MigrationService,
+  MigrationDryRunReport
+} from '../../services/migrationService';
+import {
+  bantuanRepository,
+  vendorRepository,
+  calendarRepository,
+  articleRepository,
+  configRepository,
+  qrRepository
+} from '../../services/repositories';
+import {
   DRIVE_VIDEO_FOLDER_URL,
   DRIVE_PHOTO_ARCHIVE_ROOT_URL,
   DRIVE_BACKUP_FOLDER_URL,
@@ -197,6 +214,7 @@ interface AdminDashboardProps {
   onUpdateJadwalKalender?: (newJadwal: JadwalSurveiMonitoringItem[]) => void;
   onOpenKalenderFullPage?: () => void;
   onRefreshData: () => void;
+  onHydrateFromSupabase?: () => Promise<void>;
   onOpenCreateBantuan: () => void;
   onOpenEditBantuan: (item: BantuanItem) => void;
   onOpenDetailBantuan: (item: BantuanItem) => void;
@@ -229,6 +247,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateJadwalKalender,
   onOpenKalenderFullPage,
   onRefreshData,
+  onHydrateFromSupabase,
   onOpenCreateBantuan,
   onOpenEditBantuan,
   onOpenDetailBantuan,
@@ -271,6 +290,65 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [userAllowedMenus, activeTab]);
 
+  const isReadOnlyRole = currentUser.role === 'Viewer' || currentUser.role === 'Auditor';
+  const isSuperAdmin = currentUser.role === 'Super Admin' || currentUser.username === 'Admin';
+
+  // Supabase Database, Storage & Controlled Migration Panel State
+  const [supabaseHealth, setSupabaseHealth] = useState<SupabaseConnectionStatus | null>(null);
+  const [isCheckingSupabase, setIsCheckingSupabase] = useState(false);
+  const [qrQueueCount, setQrQueueCount] = useState<number>(() => qrRepository.getOfflineQueue().length);
+  const [isSyncingQrQueue, setIsSyncingQrQueue] = useState(false);
+  const [qrSyncMessage, setQrSyncMessage] = useState<string>('');
+  const [migrationDryRun, setMigrationDryRun] = useState<MigrationDryRunReport | null>(null);
+  const [isRunningMigration, setIsRunningMigration] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<MigrationDryRunReport | null>(null);
+
+  const handleCheckSupabaseHealth = async () => {
+    setIsCheckingSupabase(true);
+    try {
+      const report = await SupabaseService.checkConnection();
+      setSupabaseHealth(report);
+      setQrQueueCount(qrRepository.getOfflineQueue().length);
+    } finally {
+      setIsCheckingSupabase(false);
+    }
+  };
+
+  const handleSyncOfflineQrQueue = async () => {
+    setIsSyncingQrQueue(true);
+    setQrSyncMessage('');
+    try {
+      const res = await qrRepository.flushOfflineQueue();
+      setQrQueueCount(res.remaining);
+      setQrSyncMessage(
+        `Sinkronisasi QR selesai: ${res.synced} berhasil, ${res.failed} gagal, ${res.remaining} tersisa di antrean.`
+      );
+    } finally {
+      setIsSyncingQrQueue(false);
+    }
+  };
+
+  const handleRunMigrationDryRun = () => {
+    const report = MigrationService.runDryRun();
+    setMigrationDryRun(report);
+    setMigrationResult(null);
+  };
+
+  const handleExecuteControlledMigration = async () => {
+    if (!isSuperAdmin) return;
+    setIsRunningMigration(true);
+    try {
+      const res = await MigrationService.executeControlledMigration();
+      setMigrationResult(res);
+      onRefreshData();
+      if (res.committedToSupabase && onHydrateFromSupabase) {
+        await onHydrateFromSupabase();
+      }
+    } finally {
+      setIsRunningMigration(false);
+    }
+  };
+
   // Vendor Data State
   const [vendors, setVendors] = useState<VendorItem[]>(() => vendorList || StorageService.getVendors());
 
@@ -281,7 +359,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [vendorList]);
 
   const handleSaveVendor = (vendor: VendorItem) => {
-    StorageService.saveVendor(vendor, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void vendorRepository.saveVendor(vendor, currentUser.namaLengkap);
     const updated = StorageService.getVendors();
     setVendors(updated);
     if (onUpdateVendorList) {
@@ -291,7 +370,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteVendor = (vendorId: string) => {
-    StorageService.deleteVendor(vendorId, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void vendorRepository.deleteVendor(vendorId, currentUser.namaLengkap);
     const updated = StorageService.getVendors();
     setVendors(updated);
     if (onUpdateVendorList) {
@@ -310,7 +390,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [artikelList]);
 
   const handleSaveArtikel = (item: ArtikelItem) => {
-    StorageService.saveArtikel(item, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void articleRepository.saveArticle(item, currentUser.namaLengkap);
     const updated = StorageService.getArtikelList();
     setArtikels(updated);
     if (onUpdateArtikelList) {
@@ -320,7 +401,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteArtikel = (id: string) => {
-    StorageService.deleteArtikel(id, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void articleRepository.deleteArticle(id, currentUser.namaLengkap);
     const updated = StorageService.getArtikelList();
     setArtikels(updated);
     if (onUpdateArtikelList) {
@@ -341,7 +423,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [jadwalKalender]);
 
   const handleSaveJadwal = (item: JadwalSurveiMonitoringItem) => {
-    StorageService.saveJadwalKalender(item, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void calendarRepository.saveSchedule(item, currentUser.namaLengkap);
     const updated = StorageService.getJadwalKalender();
     setJadwals(updated);
     if (onUpdateJadwalKalender) {
@@ -352,7 +435,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteJadwal = (id: string) => {
-    StorageService.deleteJadwalKalender(id, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void calendarRepository.deleteScheduleById(id, currentUser.namaLengkap);
     const updated = StorageService.getJadwalKalender();
     setJadwals(updated);
     if (onUpdateJadwalKalender) {
@@ -363,22 +447,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleToggleShowKalenderOnTopDashboard = (show: boolean) => {
+    if (isReadOnlyRole) return;
     const updatedConfig: LandingPageConfig = {
       ...landingConfig,
       tampilkanKalenderDiDashboardAtas: show
     };
     setLocalConfig(updatedConfig);
-    StorageService.saveLandingConfig(updatedConfig, currentUser.namaLengkap);
+    void configRepository.saveSystemConfig(updatedConfig, currentUser.namaLengkap);
     onUpdateLandingConfig(updatedConfig);
     onRefreshData();
   };
 
   const handleQuickChangeKategoriInisiatif = (item: BantuanItem, newInisiatif: KategoriSumberBantuan) => {
+    if (isReadOnlyRole) return;
     const updatedItem: BantuanItem = {
       ...item,
       kategoriInisiatif: newInisiatif
     };
-    StorageService.saveBantuan(updatedItem, currentUser.namaLengkap);
+    void bantuanRepository.save(updatedItem, currentUser.namaLengkap);
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
   };
@@ -784,7 +870,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Handle Save Landing Configuration
   const handleSaveLandingConfig = (e: React.FormEvent) => {
     e.preventDefault();
-    StorageService.saveLandingConfig(localConfig, currentUser.namaLengkap);
+    if (isReadOnlyRole) return;
+    void configRepository.saveSystemConfig(localConfig, currentUser.namaLengkap);
     onUpdateLandingConfig(localConfig);
     setConfigSavedToast(true);
     setTimeout(() => setConfigSavedToast(false), 3000);
@@ -873,7 +960,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       password: cleanPassword,
       namaLengkap: cleanNama,
       email: cleanEmail,
-      role: newAllowedMenus.length === ALL_MENU_IDS.length ? 'Super Admin' : newRole,
+      role: cleanUsername === 'Admin' ? 'Super Admin' : newRole,
       allowedMenus: [...newAllowedMenus],
       isEmailVerified: newIsAccountActive,
       twoFactorEnabled: false,
@@ -908,10 +995,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Execute confirmed deletion for Bantuan or User Account
   const handleConfirmDeleteAction = () => {
-    if (!deleteConfirmState) return;
+    if (!deleteConfirmState || isReadOnlyRole) return;
 
     if (deleteConfirmState.type === 'BANTUAN') {
-      StorageService.deleteBantuan(deleteConfirmState.id, currentUser.namaLengkap);
+      void bantuanRepository.softDelete(deleteConfirmState.id, currentUser.namaLengkap);
       const updatedBantuan = StorageService.getBantuanList();
       onUpdateBantuanList(updatedBantuan);
       setSelectedQrIds(prev => prev.filter(id => id !== deleteConfirmState.id));
@@ -1630,10 +1717,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               jadwalList={jadwals}
               bantuanList={bantuanList}
               mode="embedded"
-              canEdit={true}
+              canEdit={!isReadOnlyRole}
               actorName={currentUser.namaLengkap}
               showOnTopDashboard={landingConfig.tampilkanKalenderDiDashboardAtas !== false}
-              onToggleShowOnTopDashboard={handleToggleShowKalenderOnTopDashboard}
+              onToggleShowOnTopDashboard={
+                !isReadOnlyRole ? handleToggleShowKalenderOnTopDashboard : undefined
+              }
               onSaveJadwal={handleSaveJadwal}
               onDeleteJadwal={handleDeleteJadwal}
               onOpenFullPage={onOpenKalenderFullPage}
@@ -1706,24 +1795,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>Ekspor PDF / Excel</span>
                   </button>
 
-                  {/* Bulk Import CSV Button */}
-                  <button
-                    type="button"
-                    onClick={() => setIsBulkImportCsvOpen(true)}
-                    className="h-9 px-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer whitespace-nowrap"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                    <span>Impor CSV Massal</span>
-                  </button>
+                  {/* Bulk Import CSV & Create Bantuan (Disabled for Read-Only roles) */}
+                  {!isReadOnlyRole && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsBulkImportCsvOpen(true)}
+                        className="h-9 px-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer whitespace-nowrap"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                        <span>Impor CSV Massal</span>
+                      </button>
 
-                  {/* Create Bantuan */}
-                  <button
-                    onClick={onOpenCreateBantuan}
-                    className="h-9 px-4 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah Penerima</span>
-                  </button>
+                      <button
+                        onClick={onOpenCreateBantuan}
+                        className="h-9 px-4 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tambah Penerima</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -3077,7 +3169,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
 
-                    {/* Row 2: Nama Lengkap & Email Umum (Tidak perlu bi.go.id) */}
+                    {/* Row 2: Nama Lengkap & Email Umum */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
@@ -3101,10 +3193,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           type="email"
                           value={newEmail}
                           onChange={e => setNewEmail(e.target.value)}
-                          placeholder="contoh: ahmad.pratama@gmail.com"
+                          placeholder="contoh: ahmad.pratama@bi.go.id"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-800"
                         />
                       </div>
+                    </div>
+
+                    {/* Row 2B: Peran Pengguna (5 Role Resmi EPML RBAC) */}
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                        Peran / Role Pengguna (RBAC) <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={newRole}
+                        disabled={editingUserId !== null && newUsername === 'Admin'}
+                        onChange={e => {
+                          const selected = e.target.value as UserRole;
+                          setNewRole(selected);
+                          if (selected === 'Super Admin') {
+                            setNewAllowedMenus([...ALL_MENU_IDS]);
+                          } else if (selected === 'Admin Operasional') {
+                            setNewAllowedMenus([
+                              'ANALYTICS',
+                              'KALENDER',
+                              'MAP',
+                              'REKAP',
+                              'QR',
+                              'MONITORING',
+                              'VENDOR',
+                              'EDIT_DASHBOARD',
+                              'ARTIKEL'
+                            ]);
+                          } else if (selected === 'PIC Asesmen & Lapangan') {
+                            setNewAllowedMenus(['ANALYTICS', 'KALENDER', 'MAP', 'REKAP', 'QR', 'MONITORING']);
+                          } else if (selected === 'Auditor') {
+                            setNewAllowedMenus(['ANALYTICS', 'KALENDER', 'MAP', 'REKAP', 'MONITORING', 'AUDIT']);
+                          } else if (selected === 'Viewer') {
+                            setNewAllowedMenus(['ANALYTICS', 'KALENDER', 'MAP', 'REKAP', 'MONITORING']);
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-800 disabled:opacity-60"
+                      >
+                        <option value="Super Admin">Super Admin (Kendali Penuh, Pengguna & Konfigurasi)</option>
+                        <option value="Admin Operasional">Admin Operasional (CRUD Operasional, Vendor & Berita)</option>
+                        <option value="PIC Asesmen & Lapangan">PIC Asesmen & Lapangan (Monitoring, QR & Eviden Lapangan)</option>
+                        <option value="Auditor">Auditor (Baca Seluruh Data & Audit Log — Read-Only)</option>
+                        <option value="Viewer">Viewer (Baca Dashboard & Laporan — Read-Only)</option>
+                      </select>
                     </div>
 
                     {/* Row 3: Hak Akses Sistem Berupa Ceklist Data Menu Navigasi */}
@@ -3333,14 +3468,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsEditPaguModalOpen(true)}
-                  className="px-3.5 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
-                >
-                  <Edit className="w-3.5 h-3.5" />
-                  <span>Sesuaikan Pagu Anggaran</span>
-                </button>
+                {!isReadOnlyRole && (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditPaguModalOpen(true)}
+                    className="px-3.5 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
+                  >
+                    <Edit className="w-3.5 h-3.5" />
+                    <span>Sesuaikan Pagu Anggaran</span>
+                  </button>
+                )}
               </div>
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                 <div>
@@ -3362,6 +3499,191 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
               </div>
+            </div>
+
+            {/* Supabase Database, Storage Bucket (`epml-evidence`) & Controlled Migration Panel */}
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Konektivitas Supabase Database, Storage ({EPML_STORAGE_BUCKET}) &amp; Migrasi Terkontrol
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Verifikasi koneksi PostgreSQL &amp; Storage bucket privat, sinkronisasi antrean QR offline, serta migrasi data lokal secara terkontrol.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleCheckSupabaseHealth}
+                  disabled={isCheckingSupabase}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingSupabase ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingSupabase ? 'Memeriksa Koneksi...' : 'Cek Koneksi & Storage'}</span>
+                </button>
+              </div>
+
+              {supabaseHealth && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                    supabaseHealth.isConnected && supabaseHealth.storageBucketReady
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 font-bold">
+                    <span>
+                      Database: {supabaseHealth.isConnected ? 'Terhubung' : 'Belum Terhubung'}
+                    </span>
+                    <span>•</span>
+                    <span>
+                      Auth Session:{' '}
+                      {supabaseHealth.hasAuthSession
+                        ? `Aktif (${supabaseHealth.authEmail || 'Authenticated'})`
+                        : 'Belum Login Supabase'}
+                    </span>
+                    <span>•</span>
+                    <span>
+                      Storage ({EPML_STORAGE_BUCKET}):{' '}
+                      {supabaseHealth.storageBucketReady ? 'Siap' : 'Belum Aktif'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] opacity-90">{supabaseHealth.message}</p>
+                  {supabaseHealth.storageMessage && (
+                    <p className="text-[11px] opacity-90">
+                      Storage: {supabaseHealth.storageMessage}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+                {/* 1. Offline QR Queue Sync */}
+                <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-1">
+                    <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">
+                      1. Antrean Sinkronisasi QR Offline
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Pemindaian QR saat perangkat offline tersimpan idempoten. Antrean tertunda:{' '}
+                      <strong className="text-slate-900 dark:text-slate-100">{qrQueueCount}</strong> entri.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSyncOfflineQrQueue}
+                    disabled={isSyncingQrQueue || qrQueueCount === 0}
+                    className="w-full py-2 px-3 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 disabled:opacity-50 text-slate-800 dark:text-slate-100 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQrQueue ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingQrQueue ? 'Menyinkronkan...' : 'Sinkronkan Antrean QR'}</span>
+                  </button>
+                </div>
+
+                {/* 2. Dry-Run Rekonsiliasi */}
+                <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-1">
+                    <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">
+                      2. Dry-Run Rekonsiliasi Data
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Validasi jumlah bantuan, item, unit QR, vendor, jadwal &amp; artikel sebelum migrasi tanpa mengubah database.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRunMigrationDryRun}
+                    className="w-full py-2 px-3 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 text-slate-800 dark:text-slate-100 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>Jalankan Dry-Run Validasi</span>
+                  </button>
+                </div>
+
+                {/* 3. Controlled Commit Migration (Super Admin Only) */}
+                <div className="p-4 bg-blue-50/50 dark:bg-blue-950/20 rounded-xl border border-blue-200 dark:border-blue-900/60 space-y-2.5 flex flex-col justify-between">
+                  <div className="space-y-1">
+                    <span className="font-bold text-xs text-slate-900 dark:text-slate-100 block">
+                      3. Migrasi Terkontrol ke Supabase
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      Upsert idempoten data lokal ke tabel PostgreSQL Supabase (hanya Super Admin, tidak menghapus data lokal/Drive).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExecuteControlledMigration}
+                    disabled={!isSuperAdmin || isRunningMigration}
+                    className="w-full py-2 px-3 rounded-lg bg-blue-900 hover:bg-blue-800 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    <span>
+                      {isRunningMigration
+                        ? 'Memigrasi Data...'
+                        : isSuperAdmin
+                        ? 'Eksekusi Migrasi Supabase'
+                        : 'Khusus Super Admin'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {qrSyncMessage && (
+                <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200">
+                  {qrSyncMessage}
+                </div>
+              )}
+
+              {migrationDryRun && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    Hasil Dry-Run Rekonsiliasi ({new Date(migrationDryRun.executedAt).toLocaleString('id-ID')})
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div>Bantuan: <strong>{migrationDryRun.readyToMigrateCounts.bantuan}</strong></div>
+                    <div>Item Barang: <strong>{migrationDryRun.readyToMigrateCounts.bantuanItems}</strong></div>
+                    <div>Unit QR: <strong>{migrationDryRun.readyToMigrateCounts.unitSatuan}</strong></div>
+                    <div>Alias QR: <strong>{migrationDryRun.readyToMigrateCounts.qrAliases}</strong></div>
+                    <div>Vendor: <strong>{migrationDryRun.readyToMigrateCounts.vendors}</strong></div>
+                    <div>Jadwal: <strong>{migrationDryRun.readyToMigrateCounts.jadwalKalender}</strong></div>
+                    <div>Artikel: <strong>{migrationDryRun.readyToMigrateCounts.newsArticles}</strong></div>
+                    <div>Nominal: <strong>Rp {migrationDryRun.reconciliation.sourceTotalNominalBantuan.toLocaleString('id-ID')}</strong></div>
+                  </div>
+                  {migrationDryRun.quarantinedIssues.length > 0 && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Karantina ({migrationDryRun.quarantinedIssues.length} temuan):{' '}
+                      {migrationDryRun.quarantinedIssues.map(q => q.description).join(' | ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {migrationResult && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                    migrationResult.committedToSupabase
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <div className="font-bold">
+                    {migrationResult.committedToSupabase
+                      ? `Migrasi Sukses — ${migrationResult.readyToMigrateCounts.bantuan} bantuan & ${migrationResult.readyToMigrateCounts.unitSatuan} unit QR disinkronkan ke Supabase.`
+                      : 'Migrasi Belum Committed ke Supabase'}
+                  </div>
+                  {migrationResult.executionNotes.length > 0 && (
+                    <p className="text-[11px]">
+                      {migrationResult.executionNotes[migrationResult.executionNotes.length - 1]}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Backup & Restore Google Drive Card */}

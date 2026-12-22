@@ -174,7 +174,12 @@ export interface BantuanItem {
   updatedAt: string;
 }
 
-export type UserRole = 'Super Admin' | 'Admin Operasional' | 'PIC Asesmen & Lapangan' | 'Auditor';
+export type UserRole =
+  | 'Super Admin'
+  | 'Admin Operasional'
+  | 'PIC Asesmen & Lapangan'
+  | 'Auditor'
+  | 'Viewer';
 
 export type AdminMenuTab =
   | 'ANALYTICS'

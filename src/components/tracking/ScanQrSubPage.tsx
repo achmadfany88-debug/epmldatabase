@@ -13,6 +13,8 @@ import {
   UserAccount
 } from '../../types';
 import { StorageService } from '../../services/storageService';
+import { AuthService } from '../../services/authService';
+import { qrRepository, mediaRepository } from '../../services/repositories';
 import { QrStickerDesignCard, getTotalBarangUnits } from '../admin/PrintQrStickerModal';
 import {
   QrCode,
@@ -46,6 +48,7 @@ import {
 
 interface ScanQrSubPageProps {
   bantuanList: BantuanItem[];
+  currentUser?: UserAccount | null;
   onBackToHome: () => void;
   onUpdateKondisiViaQr: (
     id: string,
@@ -70,13 +73,20 @@ const KONDISI_ITEM_OPTIONS: StatusKondisiFisik[] = [
 
 export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   bantuanList,
+  currentUser,
   onBackToHome,
   onUpdateKondisiViaQr
 }) => {
   // Verification Gate State: auto-detect logged-in session user if available
   const [verifiedUser, setVerifiedUser] = useState<UserAccount | null>(() => {
-    return StorageService.getSessionUser();
+    return currentUser || StorageService.getSessionUser();
   });
+
+  useEffect(() => {
+    if (currentUser && !verifiedUser) {
+      setVerifiedUser(currentUser);
+    }
+  }, [currentUser, verifiedUser]);
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -189,7 +199,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     }
   }, [activeUnitContext?.catalogItem.itemId]);
 
-  const handleVerifyCredentials = (e: React.FormEvent) => {
+  const handleVerifyCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
 
@@ -198,7 +208,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       return;
     }
 
-    const result = StorageService.login(usernameInput.trim(), passwordInput.trim());
+    const result = await AuthService.signIn(usernameInput.trim(), passwordInput.trim());
     if (!result.success || !result.user) {
       setAuthError(result.error || 'Username atau Password tidak valid.');
       return;
@@ -294,6 +304,33 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       console.warn('enumerateDevices error:', e);
     }
 
+    const isPermissionDenied = (err: any): boolean => {
+      if (!err) return false;
+      const name = String(err.name || '');
+      const message = String(err.message || '').toLowerCase();
+      return (
+        name === 'NotAllowedError' ||
+        name === 'PermissionDeniedError' ||
+        message.includes('permission') ||
+        message.includes('denied')
+      );
+    };
+
+    // Check pre-existing permission state if API available
+    if (typeof navigator !== 'undefined' && navigator.permissions && navigator.permissions.query) {
+      try {
+        const permStatus = await navigator.permissions.query({ name: 'camera' as any });
+        if (permStatus.state === 'denied') {
+          console.warn('Izin kamera sebelumnya diblokir di browser.');
+          setCameraError('Izin akses kamera diblokir di browser. Klik ikon gembok / kamera di bilah URL browser Anda untuk mengizinkan (Allow), atau gunakan opsi upload foto QR / input manual.');
+          setIsDetectingCamera(false);
+          return;
+        }
+      } catch {
+        // Permissions query for camera not supported in some browsers, proceed to getUserMedia
+      }
+    }
+
     let stream: MediaStream | null = null;
     const preferFacing = mode || facingMode;
 
@@ -308,7 +345,13 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
           },
           audio: false
         });
-      } catch (e) {
+      } catch (e: any) {
+        if (isPermissionDenied(e)) {
+          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
+          setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.');
+          setIsDetectingCamera(false);
+          return;
+        }
         console.warn('Target deviceId constraint failed, falling back...', e);
       }
     }
@@ -324,7 +367,13 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
           },
           audio: false
         });
-      } catch (e) {
+      } catch (e: any) {
+        if (isPermissionDenied(e)) {
+          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
+          setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.');
+          setIsDetectingCamera(false);
+          return;
+        }
         console.warn('Ideal facingMode failed, trying general video constraint...', e);
       }
     }
@@ -337,12 +386,12 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
           audio: false
         });
       } catch (err: any) {
-        console.error('All camera attempts failed:', err);
+        console.warn('Kamera tidak dapat diaktifkan:', err?.name || err?.message || err);
         let msg = 'Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di browser/perangkat Anda.';
-        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-          msg = 'Izin akses kamera ditolak. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda.';
+        if (isPermissionDenied(err)) {
+          msg = 'Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.';
         } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-          msg = 'Tidak ada perangkat kamera yang terdeteksi di HP atau Laptop Anda.';
+          msg = 'Tidak ada perangkat kamera yang terdeteksi di HP atau Laptop Anda. Gunakan opsi upload foto QR atau input manual.';
         } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
           msg = 'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
         }
@@ -643,21 +692,38 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     );
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setFotoBuktiUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const uploaded = await mediaRepository.uploadImageForUi({
+        file,
+        bantuanLegacyId: scannedItem?.id || 'QR_SCAN',
+        kategoriMedia: 'FOTO_MONITORING',
+        unitKode: activeUnitContext?.unitSatuan.kodeQrUnit
+      });
+      setFotoBuktiUrl(uploaded.url);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setFotoBuktiUrl(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleSaveScanUpdate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!scannedItem || !verifiedUser || !activeUnitContext) return;
+
+    if (verifiedUser.role === 'Viewer' || verifiedUser.role === 'Auditor') {
+      setSaveSuccessMessage(
+        `Peran "${verifiedUser.role}" hanya memiliki akses baca (read-only) dan tidak dapat mengubah kondisi unit barang.`
+      );
+      return;
+    }
 
     const nowDate = new Date().toISOString().slice(0, 10);
     const actor = verifiedUser.namaLengkap;
@@ -734,6 +800,22 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       finalItems,
       actor
     );
+
+    // Sync via qrRepository atomic RPC or offline idempotent queue
+    void qrRepository.updateUnitConditionViaQr({
+      qrCode:
+        activeUnitContext.unitSatuan.kodeQrUnit ||
+        `${scannedItem.id}-U${String(selectedUnitIndex).padStart(2, '0')}`,
+      bantuanId: scannedItem.id,
+      nomorUrut: selectedUnitIndex,
+      updateMode,
+      kondisiFisik: derivedOverall,
+      catatan: autoNote,
+      photoUrls: fotoBuktiUrl ? [fotoBuktiUrl] : [],
+      latitude: scannedItem.latitude,
+      longitude: scannedItem.longitude,
+      actorName: actor
+    });
 
     setSaveSuccessMessage(msg);
   };

@@ -1793,6 +1793,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 onChange={setFotoPenerimaList}
                 onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Lokasi / Penerima' })}
                 maxPhotos={7}
+                storageContext={{
+                  bantuanId: formData.id || 'DRAFT',
+                  kategoriMedia: 'FOTO_PENERIMA'
+                }}
               />
 
               <MultiPhotoUploader
@@ -1802,6 +1806,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 onChange={setBuktiPenyaluranVendorList}
                 onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Penyaluran Vendor' })}
                 maxPhotos={7}
+                storageContext={{
+                  bantuanId: formData.id || 'DRAFT',
+                  kategoriMedia: 'BUKTI_PENYALURAN_VENDOR'
+                }}
               />
 
               <MultiPhotoUploader
@@ -1811,6 +1819,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 onChange={setBuktiSerahTerimaBastList}
                 onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Serah Terima (BAST)' })}
                 maxPhotos={7}
+                storageContext={{
+                  bantuanId: formData.id || 'DRAFT',
+                  kategoriMedia: 'BUKTI_SERAH_TERIMA_BAST'
+                }}
               />
 
               <MultiPhotoUploader
@@ -1820,6 +1832,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 onChange={setFotoMonitoringList}
                 onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Monitoring Lapangan' })}
                 maxPhotos={7}
+                storageContext={{
+                  bantuanId: formData.id || 'DRAFT',
+                  kategoriMedia: 'FOTO_MONITORING'
+                }}
               />
             </div>
           </div>
