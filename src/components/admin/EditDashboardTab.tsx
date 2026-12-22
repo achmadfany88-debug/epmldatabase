@@ -111,7 +111,20 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
 }) => {
   // Local form state
   const [config, setConfig] = useState<LandingPageConfig>(landingConfig);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const isDirtyRef = useRef(false);
+
+  const updateDraftConfig = (
+    updater: LandingPageConfig | ((prev: LandingPageConfig) => LandingPageConfig)
+  ) => {
+    isDirtyRef.current = true;
+    setHasUnsavedChanges(true);
+    setSaveError('');
+    setConfig(updater);
+  };
 
   // Slideshow preview state in admin
   const [previewSlideIndex, setPreviewSlideIndex] = useState(0);
@@ -138,8 +151,10 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
   // Video preview ref
   const videoPreviewRef = useRef<HTMLVideoElement>(null);
 
-  // Sync state when prop updates & hydrate persisted uploaded video from IndexedDB
+  // Sync state when prop updates ONLY if user does not have active unsaved edits
+  // (prevents 15s background Supabase polling or tab focus refresh from reverting typed text)
   useEffect(() => {
+    if (isDirtyRef.current) return;
     setConfig(landingConfig);
     if (landingConfig.heroVideoTahunAnggaran) {
       setSelectedVideoYear(landingConfig.heroVideoTahunAnggaran);
@@ -148,10 +163,13 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
 
   useEffect(() => {
     StorageService.hydratePersistedHeroVideo().then(hydrated => {
-      if (hydrated) {
-        setConfig(hydrated);
-        onUpdateLandingConfig(hydrated);
-      }
+      if (!hydrated) return;
+      setConfig(prev => ({
+        ...prev,
+        heroVideoUrl: hydrated.heroVideoUrl || prev.heroVideoUrl,
+        heroVideoPoster: hydrated.heroVideoPoster || prev.heroVideoPoster,
+        heroVideoSourceType: hydrated.heroVideoSourceType || prev.heroVideoSourceType
+      }));
     });
   }, []);
 
@@ -254,16 +272,36 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
     };
   }, [isPreviewAutoPlaying, config.heroMediaMode, config.heroSlideshowImages?.length]);
 
-  // Handle Save
-  const handleSave = () => {
-    void configRepository.saveSystemConfig(config, currentUser.namaLengkap);
-    onUpdateLandingConfig(config);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+  // Handle Save (awaits Supabase commit so remote sync never reverts saved title/subtitle)
+  const handleSave = async () => {
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      const normalizedConfig: LandingPageConfig = {
+        ...config,
+        heroTitle: config.heroTitle.trim() || config.heroTitle,
+        heroSubtitle: config.heroSubtitle
+      };
+      onUpdateLandingConfig(normalizedConfig);
+      const res = await configRepository.saveSystemConfig(
+        normalizedConfig,
+        currentUser.namaLengkap
+      );
+      if (!res.success && res.error) {
+        setSaveError(res.error);
+        return;
+      }
+      isDirtyRef.current = false;
+      setHasUnsavedChanges(false);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // Handle Reset to Default BI (while preserving uploaded video if present so it is never lost)
-  const handleReset = () => {
+  const handleReset = async () => {
     const hasUploadedVideo =
       config.heroVideoSourceType === 'upload' && Boolean(config.heroVideoUrl);
     const defaultConfig: LandingPageConfig = {
@@ -277,8 +315,14 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       backgroundUrl: '/src/assets/images/bi_jatim_hero_1793505598999.jpg'
     };
     setConfig(defaultConfig);
-    void configRepository.saveSystemConfig(defaultConfig, currentUser.namaLengkap);
     onUpdateLandingConfig(defaultConfig);
+    const res = await configRepository.saveSystemConfig(defaultConfig, currentUser.namaLengkap);
+    if (!res.success && res.error) {
+      setSaveError(res.error);
+      return;
+    }
+    isDirtyRef.current = false;
+    setHasUnsavedChanges(false);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
   };
@@ -294,7 +338,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
     };
 
     const updatedSlides = [...(config.heroSlideshowImages || []), newSlide];
-    setConfig(prev => ({
+    updateDraftConfig(prev => ({
       ...prev,
       heroSlideshowImages: updatedSlides,
       backgroundUrl: updatedSlides[0]?.url || prev.backgroundUrl
@@ -318,7 +362,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
   const handleConfirmDeleteSlide = () => {
     if (!slideToDeleteId) return;
     const updated = (config.heroSlideshowImages || []).filter(s => s.id !== slideToDeleteId);
-    setConfig(prev => ({
+    updateDraftConfig(prev => ({
       ...prev,
       heroSlideshowImages: updated,
       backgroundUrl: updated[0]?.url || prev.backgroundUrl
@@ -336,7 +380,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
     list[index] = list[targetIndex];
     list[targetIndex] = temp;
 
-    setConfig(prev => ({
+    updateDraftConfig(prev => ({
       ...prev,
       heroSlideshowImages: list,
       backgroundUrl: list[0]?.url || prev.backgroundUrl
@@ -350,7 +394,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       }
       return s;
     });
-    setConfig(prev => ({ ...prev, heroSlideshowImages: list }));
+    updateDraftConfig(prev => ({ ...prev, heroSlideshowImages: list }));
   };
 
   // Add from Preset Photos
@@ -362,7 +406,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       caption: preset.caption
     };
     const updated = [...(config.heroSlideshowImages || []), newSlide];
-    setConfig(prev => ({ ...prev, heroSlideshowImages: updated }));
+    updateDraftConfig(prev => ({ ...prev, heroSlideshowImages: updated }));
   };
 
   // Handle local image file upload (auto-compressed while preserving sharp visual quality for fast cross-device sync)
@@ -520,33 +564,62 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
           </button>
 
           <button
-            onClick={handleSave}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-900 hover:bg-blue-800 text-white flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
+            type="button"
+            disabled={isSaving}
+            onClick={() => void handleSave()}
+            className={`px-4 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-2 shadow-xs transition-colors cursor-pointer disabled:opacity-60 ${
+              hasUnsavedChanges
+                ? 'bg-emerald-700 hover:bg-emerald-600'
+                : 'bg-blue-900 hover:bg-blue-800'
+            }`}
           >
-            {saveSuccess ? (
+            {isSaving ? (
               <>
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Menyimpan...</span>
+              </>
+            ) : saveSuccess ? (
+              <>
+                <CheckCircle2 className="w-4 h-4 text-emerald-300" />
                 <span>Tersimpan!</span>
               </>
             ) : (
               <>
                 <Save className="w-4 h-4" />
-                <span>Simpan Perubahan</span>
+                <span>{hasUnsavedChanges ? 'Simpan Perubahan*' : 'Simpan Perubahan'}</span>
               </>
             )}
           </button>
         </div>
       </div>
 
+      {saveError && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+          <span>Gagal menyinkronkan ke Supabase: {saveError}</span>
+          <button
+            type="button"
+            onClick={() => setSaveError('')}
+            className="text-[11px] font-bold underline shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
       {/* SECTION 1: EDIT TITLE & SUBTITLE */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <span>1. Teks Judul & Sub-Judul Landing Page</span>
+              {hasUnsavedChanges && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  Belum disimpan
+                </span>
+              )}
             </h3>
             <p className="text-xs text-slate-500">
-              Ubah teks sambutan utama yang tampil di bagian atas banner publik Bank Indonesia.
+              Ubah teks sambutan utama yang tampil di bagian atas banner publik Bank Indonesia, lalu klik Simpan Perubahan.
             </p>
           </div>
           <span className="text-[11px] font-medium text-slate-400">
@@ -556,26 +629,40 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
 
         <div className="grid grid-cols-1 gap-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Judul Utama Hero (Title)
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Judul Utama Hero (Title)
+              </label>
+              <span className="text-[10px] text-slate-400">
+                {(config.heroTitle || '').length} karakter
+              </span>
+            </div>
             <input
               type="text"
-              value={config.heroTitle}
-              onChange={e => setConfig(prev => ({ ...prev, heroTitle: e.target.value }))}
+              value={config.heroTitle ?? ''}
+              onChange={e =>
+                updateDraftConfig(prev => ({ ...prev, heroTitle: e.target.value }))
+              }
               placeholder="Contoh: Sistem Data Terpadu EPML Provinsi Jawa Timur"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-sm font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-900"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Sub-Judul / Penjelasan Hero (Sub-title)
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Sub-Judul / Penjelasan Hero (Sub-title)
+              </label>
+              <span className="text-[10px] text-slate-400">
+                {(config.heroSubtitle || '').length} karakter
+              </span>
+            </div>
             <textarea
               rows={3}
-              value={config.heroSubtitle}
-              onChange={e => setConfig(prev => ({ ...prev, heroSubtitle: e.target.value }))}
+              value={config.heroSubtitle ?? ''}
+              onChange={e =>
+                updateDraftConfig(prev => ({ ...prev, heroSubtitle: e.target.value }))
+              }
               placeholder="Jelaskan maksud dan sistem keterpaduan pemantauan bantuan..."
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs leading-relaxed focus:outline-hidden focus:ring-2 focus:ring-blue-900"
             />
@@ -1413,7 +1500,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                 max="100"
                 step="5"
                 value={config.navyOverlayOpacity ?? 65}
-                onChange={e => setConfig(prev => ({ ...prev, navyOverlayOpacity: Number(e.target.value) }))}
+                onChange={e => updateDraftConfig(prev => ({ ...prev, navyOverlayOpacity: Number(e.target.value) }))}
                 className="w-full h-3 bg-gradient-to-r from-blue-200/40 via-blue-900/60 to-slate-950 rounded-lg appearance-none cursor-pointer accent-blue-900 focus:outline-hidden"
               />
             </div>
@@ -1444,7 +1531,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                   <button
                     key={preset.value}
                     type="button"
-                    onClick={() => setConfig(prev => ({ ...prev, navyOverlayOpacity: preset.value }))}
+                    onClick={() => updateDraftConfig(prev => ({ ...prev, navyOverlayOpacity: preset.value }))}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                       isSelected
                         ? 'border-blue-900 bg-blue-50/70 dark:bg-blue-950/50 ring-2 ring-blue-900/30'

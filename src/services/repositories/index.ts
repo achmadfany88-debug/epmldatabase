@@ -2342,8 +2342,14 @@ export const configRepository = {
             success: true,
             source: 'supabase',
             data: {
-              heroTitle: row.hero_title || localConfig.heroTitle,
-              heroSubtitle: row.hero_subtitle || localConfig.heroSubtitle,
+              heroTitle:
+                typeof row.hero_title === 'string' && row.hero_title.trim().length > 0
+                  ? row.hero_title
+                  : localConfig.heroTitle,
+              heroSubtitle:
+                typeof row.hero_subtitle === 'string'
+                  ? row.hero_subtitle
+                  : localConfig.heroSubtitle,
               heroMediaMode: (row.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
               heroSlideshowImages:
                 Array.isArray(row.hero_slideshow_images) && row.hero_slideshow_images.length > 0
@@ -2407,8 +2413,14 @@ export const configRepository = {
             success: true,
             source: 'supabase',
             data: {
-              heroTitle: data.hero_title || localConfig.heroTitle,
-              heroSubtitle: data.hero_subtitle || localConfig.heroSubtitle,
+              heroTitle:
+                typeof data.hero_title === 'string' && data.hero_title.trim().length > 0
+                  ? data.hero_title
+                  : localConfig.heroTitle,
+              heroSubtitle:
+                typeof data.hero_subtitle === 'string'
+                  ? data.hero_subtitle
+                  : localConfig.heroSubtitle,
               heroMediaMode: (data.hero_media_mode || localConfig.heroMediaMode) as 'slideshow' | 'video',
               heroSlideshowImages:
                 Array.isArray(data.hero_slideshow_images) && data.hero_slideshow_images.length > 0
