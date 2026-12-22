@@ -4,7 +4,6 @@
  */
 
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import jsQR from 'jsqr';
 import {
   BantuanItem,
   KondisiItemBarang,
@@ -16,6 +15,14 @@ import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
 import { qrRepository, mediaRepository } from '../../services/repositories';
 import { compressImageFile } from '../../utils/imageCompression';
+import {
+  applyAutoFocusAndCameraCapabilities,
+  triggerManualRefocus,
+  applyCameraZoom,
+  decodeQrFromVideoFrame,
+  decodeQrFromImageElement,
+  captureVideoSnapshot
+} from '../../utils/qrCameraEngine';
 import { QrStickerDesignCard, getTotalBarangUnits } from '../admin/PrintQrStickerModal';
 import {
   QrCode,
@@ -44,7 +51,11 @@ import {
   Zap,
   ZapOff,
   AlertCircle,
-  Check
+  Check,
+  Focus,
+  Aperture,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 
 interface ScanQrSubPageProps {
@@ -93,13 +104,17 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  // Camera & Real-Time QR Scanner State (Auto-detects laptop webcam & smartphone camera)
+  // Camera & Real-Time QR Scanner State (Auto-detects laptop webcam & smartphone camera with Auto Focus)
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const animFrameRef = useRef<number | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+  const isDecodingFrameRef = useRef<boolean>(false);
   const isPausedRef = useRef<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bantuanListRef = useRef<BantuanItem[]>(bantuanList);
+  const zoomLevelRef = useRef<number>(1);
+  const hasHardwareZoomRef = useRef<boolean>(false);
 
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isDetectingCamera, setIsDetectingCamera] = useState<boolean>(false);
@@ -109,8 +124,28 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [hasTorch, setHasTorch] = useState<boolean>(false);
   const [isTorchOn, setIsTorchOn] = useState<boolean>(false);
+  const [hasAutoFocus, setHasAutoFocus] = useState<boolean>(false);
+  const [isFocusing, setIsFocusing] = useState<boolean>(false);
+  const [tapFocusPoint, setTapFocusPoint] = useState<{ x: number; y: number } | null>(null);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [hasHardwareZoom, setHasHardwareZoom] = useState<boolean>(false);
+  const [maxZoom, setMaxZoom] = useState<number>(3);
+  const [isCapturingSnapshot, setIsCapturingSnapshot] = useState<boolean>(false);
+  const [scanHintMessage, setScanHintMessage] = useState<string | null>(null);
   const [isQrDetectedFlash, setIsQrDetectedFlash] = useState<boolean>(false);
   const [detectedQrCodeText, setDetectedQrCodeText] = useState<string>('');
+
+  useEffect(() => {
+    bantuanListRef.current = bantuanList;
+  }, [bantuanList]);
+
+  useEffect(() => {
+    zoomLevelRef.current = zoomLevel;
+  }, [zoomLevel]);
+
+  useEffect(() => {
+    hasHardwareZoomRef.current = hasHardwareZoom;
+  }, [hasHardwareZoom]);
 
   // Scan QR Workspace State
   const [qrCodeSearchInput, setQrCodeSearchInput] = useState('');
@@ -264,12 +299,13 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     }, 250);
   };
 
-  // Stop camera tracks and scanning animation frame
+  // Stop camera tracks and scanning loop
   const stopCamera = () => {
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
     }
+    isDecodingFrameRef.current = false;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => {
         try {
@@ -283,12 +319,16 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     }
     setIsCameraActive(false);
     setIsTorchOn(false);
+    setHasAutoFocus(false);
+    setZoomLevel(1);
+    setHasHardwareZoom(false);
   };
 
-  // Robust auto-detect camera function (handles smartphone environment/front camera & laptop webcams)
+  // Robust auto-detect camera function with Continuous Auto-Focus & High-Res QR capture
   const startCamera = async (targetDeviceId?: string, mode?: 'environment' | 'user') => {
     stopCamera();
     setCameraError(null);
+    setScanHintMessage(null);
     setIsDetectingCamera(true);
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -317,111 +357,103 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       );
     };
 
-    // Check pre-existing permission state if API available
     if (typeof navigator !== 'undefined' && navigator.permissions && navigator.permissions.query) {
       try {
         const permStatus = await navigator.permissions.query({ name: 'camera' as any });
         if (permStatus.state === 'denied') {
-          console.warn('Izin kamera sebelumnya diblokir di browser.');
           setCameraError('Izin akses kamera diblokir di browser. Klik ikon gembok / kamera di bilah URL browser Anda untuk mengizinkan (Allow), atau gunakan opsi upload foto QR / input manual.');
           setIsDetectingCamera(false);
           return;
         }
       } catch {
-        // Permissions query for camera not supported in some browsers, proceed to getUserMedia
+        // Proceed to getUserMedia
       }
     }
 
     let stream: MediaStream | null = null;
     const preferFacing = mode || facingMode;
 
-    // Strategy 1: Target device ID if user selected a specific camera
+    const constraintAttempts: MediaStreamConstraints[] = [];
     if (targetDeviceId) {
+      constraintAttempts.push({
+        video: {
+          deviceId: { exact: targetDeviceId },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
+        audio: false
+      });
+    }
+    constraintAttempts.push(
+      {
+        video: {
+          facingMode: { ideal: preferFacing },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
+        audio: false
+      },
+      {
+        video: {
+          facingMode: { ideal: preferFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: false
+      },
+      {
+        video: true,
+        audio: false
+      }
+    );
+
+    let lastErr: any = null;
+    for (const constraints of constraintAttempts) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            deviceId: { exact: targetDeviceId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
-          },
-          audio: false
-        });
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (stream) break;
       } catch (e: any) {
+        lastErr = e;
         if (isPermissionDenied(e)) {
-          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
           setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.');
           setIsDetectingCamera(false);
           return;
         }
-        console.warn('Target deviceId constraint failed, falling back...', e);
       }
     }
 
-    // Strategy 2: Ideal facingMode ('environment' for phone back camera or 'user' for laptop webcam)
     if (!stream) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: preferFacing },
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
-          },
-          audio: false
-        });
-      } catch (e: any) {
-        if (isPermissionDenied(e)) {
-          console.warn('Izin akses kamera ditolak oleh pengguna atau browser.');
-          setCameraError('Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.');
-          setIsDetectingCamera(false);
-          return;
-        }
-        console.warn('Ideal facingMode failed, trying general video constraint...', e);
+      let msg = 'Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di browser/perangkat Anda.';
+      if (lastErr?.name === 'NotFoundError' || lastErr?.name === 'DevicesNotFoundError') {
+        msg = 'Tidak ada perangkat kamera yang terdeteksi di HP atau Laptop Anda. Gunakan opsi upload foto QR atau input manual.';
+      } else if (lastErr?.name === 'NotReadableError' || lastErr?.name === 'TrackStartError') {
+        msg = 'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
       }
-    }
-
-    // Strategy 3: General fallback `{ video: true }` (Guaranteed to detect laptop webcams!)
-    if (!stream) {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false
-        });
-      } catch (err: any) {
-        console.warn('Kamera tidak dapat diaktifkan:', err?.name || err?.message || err);
-        let msg = 'Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di browser/perangkat Anda.';
-        if (isPermissionDenied(err)) {
-          msg = 'Izin akses kamera belum diberikan atau diblokir di browser. Silakan izinkan akses kamera di pengaturan browser atau smartphone Anda, atau gunakan opsi upload foto QR / input manual di bawah.';
-        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-          msg = 'Tidak ada perangkat kamera yang terdeteksi di HP atau Laptop Anda. Gunakan opsi upload foto QR atau input manual.';
-        } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-          msg = 'Kamera sedang digunakan oleh aplikasi lain. Tutup aplikasi tersebut lalu coba lagi.';
-        }
-        setCameraError(msg);
-        setIsDetectingCamera(false);
-        return;
-      }
+      setCameraError(msg);
+      setIsDetectingCamera(false);
+      return;
     }
 
     streamRef.current = stream;
     setIsCameraActive(true);
     setIsDetectingCamera(false);
 
-    // Check torch capability
+    // Apply Continuous Auto-Focus, Exposure, White Balance & inspect Torch/Zoom capabilities
     const track = stream.getVideoTracks()[0];
-    if (track) {
-      try {
-        const caps = (track.getCapabilities && track.getCapabilities()) as any;
-        setHasTorch(!!(caps && caps.torch));
-      } catch (e) {
-        setHasTorch(false);
-      }
-    }
+    const caps = await applyAutoFocusAndCameraCapabilities(track);
+    setHasTorch(caps.hasTorch);
+    setHasAutoFocus(caps.hasAutoFocus);
+    setHasHardwareZoom(caps.hasHardwareZoom);
+    setMaxZoom(caps.maxZoom);
+    setZoomLevel(1);
 
-    if (videoRef.current) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.setAttribute('playsinline', 'true');
+    const videoEl = videoRef.current;
+    if (videoEl) {
+      videoEl.srcObject = stream;
+      videoEl.setAttribute('playsinline', 'true');
+      videoEl.muted = true;
       try {
-        await videoRef.current.play();
+        await videoEl.play();
       } catch (e) {
         console.warn('video.play() waiting for interaction:', e);
       }
@@ -429,47 +461,52 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     }
   };
 
-  // Continuous frame scanning loop with jsQR
+  // Throttled high-accuracy multi-pass async QR scan loop (BarcodeDetector + ROI + contrast-boosted jsQR)
   const startScanLoop = () => {
-    if (animFrameRef.current) {
-      cancelAnimationFrame(animFrameRef.current);
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
     }
 
-    const tick = () => {
-      const video = videoRef.current;
-      if (video && video.readyState === video.HAVE_ENOUGH_DATA) {
-        let canvas = canvasRef.current;
-        if (!canvas) {
-          canvas = document.createElement('canvas');
-          canvasRef.current = canvas;
-        }
-
-        const w = video.videoWidth;
-        const h = video.videoHeight;
-        if (w > 0 && h > 0) {
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (ctx) {
-            ctx.drawImage(video, 0, 0, w, h);
-            const imageData = ctx.getImageData(0, 0, w, h);
-            const code = jsQR(imageData.data, imageData.width, imageData.height, {
-              inversionAttempts: 'dontInvert'
-            });
-
-            if (code && code.data && !isPausedRef.current) {
-              handleQrCodeDetected(code.data);
-            }
-          }
-        }
-      }
-      animFrameRef.current = requestAnimationFrame(tick);
+    const scheduleNext = (delayMs: number) => {
+      if (!streamRef.current) return;
+      scanTimerRef.current = window.setTimeout(runScanTick, delayMs);
     };
 
-    animFrameRef.current = requestAnimationFrame(tick);
+    const runScanTick = async () => {
+      if (!streamRef.current) return;
+      const video = videoRef.current;
+
+      if (video && video.readyState >= 2 && !isPausedRef.current && !isDecodingFrameRef.current) {
+        isDecodingFrameRef.current = true;
+        try {
+          if (!canvasRef.current) {
+            canvasRef.current = document.createElement('canvas');
+          }
+          const effectiveDigitalZoom = hasHardwareZoomRef.current ? 1 : zoomLevelRef.current;
+          const result = await decodeQrFromVideoFrame(video, {
+            digitalZoom: effectiveDigitalZoom,
+            deepPass: false,
+            workCanvas: canvasRef.current
+          });
+
+          if (result?.data && !isPausedRef.current) {
+            handleQrCodeDetectedRef.current(result.data);
+          }
+        } catch {
+          // Ignore transient frame decode error
+        } finally {
+          isDecodingFrameRef.current = false;
+        }
+      }
+
+      scheduleNext(160);
+    };
+
+    scheduleNext(200);
   };
 
-  // Called when a QR code is recognized by jsQR
+  // Called when a QR code is recognized by BarcodeDetector or jsQR
   const handleQrCodeDetected = (rawCode: string) => {
     const cleaned = rawCode.trim();
     if (!cleaned) return;
@@ -477,6 +514,8 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     isPausedRef.current = true;
     setDetectedQrCodeText(cleaned);
     setIsQrDetectedFlash(true);
+    setScanHintMessage(null);
+    setCameraError(null);
 
     // Chime sound synthesized via Web Audio API
     try {
@@ -508,7 +547,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       setIsQrDetectedFlash(false);
     }, 1500);
 
-    const resolved = StorageService.resolveScannedQrCode(cleaned, bantuanList);
+    const resolved = StorageService.resolveScannedQrCode(cleaned, bantuanListRef.current);
     if (resolved) {
       loadBantuanIntoScanner(resolved.bantuan, resolved.globalUnitIndex);
       setSaveSuccessMessage(
@@ -522,7 +561,82 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     // Cooldown before next scan
     setTimeout(() => {
       isPausedRef.current = false;
-    }, 2500);
+    }, 2200);
+  };
+
+  const handleQrCodeDetectedRef = useRef(handleQrCodeDetected);
+  handleQrCodeDetectedRef.current = handleQrCodeDetected;
+
+  const handleTriggerAutoFocus = async (pointOfInterest?: { x: number; y: number }) => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    setIsFocusing(true);
+    if (pointOfInterest) {
+      setTapFocusPoint(pointOfInterest);
+    }
+    await triggerManualRefocus(track, pointOfInterest);
+    setTimeout(() => {
+      setIsFocusing(false);
+      setTapFocusPoint(null);
+    }, 750);
+  };
+
+  const handleViewportTapFocus = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isCameraActive) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    void handleTriggerAutoFocus({ x, y });
+  };
+
+  const handleChangeZoom = async (delta: number) => {
+    const next = Math.min(maxZoom, Math.max(1, Number((zoomLevel + delta).toFixed(2))));
+    setZoomLevel(next);
+    if (hasHardwareZoom) {
+      const track = streamRef.current?.getVideoTracks()[0];
+      await applyCameraZoom(track, next);
+    }
+  };
+
+  // Capture crisp still photo from live camera & run deep multi-pass QR decode
+  const handleCaptureAndScanSnapshot = async () => {
+    const video = videoRef.current;
+    if (!video || !isCameraActive || isCapturingSnapshot) return;
+    setIsCapturingSnapshot(true);
+    setScanHintMessage(null);
+    setCameraError(null);
+
+    try {
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (hasAutoFocus && track) {
+        await triggerManualRefocus(track);
+        await new Promise(resolve => setTimeout(resolve, 180));
+      }
+
+      const effectiveDigitalZoom = hasHardwareZoom ? 1 : zoomLevel;
+      const deepVideoRes = await decodeQrFromVideoFrame(video, {
+        digitalZoom: effectiveDigitalZoom,
+        deepPass: true
+      });
+      if (deepVideoRes?.data) {
+        handleQrCodeDetectedRef.current(deepVideoRes.data);
+        return;
+      }
+
+      const snapshot = captureVideoSnapshot(video, effectiveDigitalZoom);
+      if (snapshot) {
+        const deepImgRes = await decodeQrFromImageElement(snapshot.canvas);
+        if (deepImgRes?.data) {
+          handleQrCodeDetectedRef.current(deepImgRes.data);
+          return;
+        }
+      }
+
+      setScanHintMessage(
+        'Foto berhasil dijepret, namun QR belum terbaca jelas. Naikkan Zoom (1.5x-2.0x), tap layar untuk Auto Focus, atau pastikan stiker QR cukup terang.'
+      );
+    } finally {
+      setIsCapturingSnapshot(false);
+    }
   };
 
   const handleToggleFacingMode = () => {
@@ -549,24 +663,21 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
 
   const handleFileUploadQr = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setScanHintMessage('Memindai kode QR dari foto...');
+    setCameraError(null);
     const reader = new FileReader();
     reader.onload = ev => {
       const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0);
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const code = jsQR(imgData.data, imgData.width, imgData.height);
-          if (code && code.data) {
-            handleQrCodeDetected(code.data);
-          } else {
-            setCameraError('Tidak ditemukan kode QR yang jelas pada gambar yang diunggah. Pastikan gambar jelas dan tidak buram.');
-          }
+      img.onload = async () => {
+        const decoded = await decodeQrFromImageElement(img);
+        if (decoded?.data) {
+          setScanHintMessage(null);
+          handleQrCodeDetectedRef.current(decoded.data);
+        } else {
+          setScanHintMessage(null);
+          setCameraError('Tidak ditemukan kode QR yang jelas pada gambar yang diunggah. Pastikan gambar jelas, fokus, dan tidak terpotong.');
         }
       };
       img.src = ev.target?.result as string;
@@ -1026,23 +1137,49 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                 className="hidden"
               />
 
-              {/* Live Interactive Camera Viewport */}
-              <div className={`relative h-64 sm:h-72 w-full rounded-2xl bg-slate-950 border overflow-hidden flex flex-col items-center justify-center transition-all ${
-                isQrDetectedFlash 
-                  ? 'border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.5)] ring-4 ring-emerald-400/50' 
-                  : 'border-slate-800 shadow-md'
-              }`}>
-                {/* 1. Live Video Stream */}
+              {/* Live Interactive Camera Viewport with Auto-Focus, Zoom & Shutter Scan */}
+              <div
+                onClick={handleViewportTapFocus}
+                className={`relative h-72 sm:h-80 w-full rounded-2xl bg-slate-950 border overflow-hidden flex flex-col items-center justify-center transition-all ${
+                  isCameraActive ? 'cursor-crosshair' : ''
+                } ${
+                  isQrDetectedFlash
+                    ? 'border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.5)] ring-4 ring-emerald-400/50'
+                    : 'border-slate-800 shadow-md'
+                }`}
+              >
+                {/* 1. Live Video Stream (always mounted in DOM for instant Android/iOS/Desktop decoding) */}
                 <video
                   ref={videoRef}
                   playsInline
                   autoPlay
                   muted
-                  className={`w-full h-full object-cover ${!isCameraActive ? 'hidden' : 'block'}`}
+                  style={
+                    !hasHardwareZoom && zoomLevel > 1
+                      ? { transform: `scale(${zoomLevel})`, transformOrigin: 'center center' }
+                      : undefined
+                  }
+                  className={`w-full h-full object-cover transition-transform duration-150 ${
+                    isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
+                  }`}
                 />
 
+                {/* Tap-to-Focus Visual Reticle */}
+                {tapFocusPoint && isCameraActive && (
+                  <div
+                    style={{
+                      left: `${tapFocusPoint.x * 100}%`,
+                      top: `${tapFocusPoint.y * 100}%`
+                    }}
+                    className="absolute z-20 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-xl border-2 border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.75)] pointer-events-none animate-ping"
+                  />
+                )}
+
                 {/* 2. Top Controls & Status Bar Overlay */}
-                <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2 pointer-events-auto">
+                <div
+                  onClick={e => e.stopPropagation()}
+                  className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2 pointer-events-auto"
+                >
                   {/* Status Indicator */}
                   <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-950/80 backdrop-blur-md border border-white/10 text-[10px] font-bold text-white shadow-xs">
                     {isDetectingCamera ? (
@@ -1054,7 +1191,8 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                       <>
                         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                         <span className="text-emerald-300">
-                          {facingMode === 'environment' ? 'Kamera Belakang' : 'Webcam / Depan'} • Aktif
+                          {facingMode === 'environment' ? 'Kamera Belakang' : 'Webcam / Depan'} •{' '}
+                          {isFocusing ? 'Memfokuskan...' : hasAutoFocus ? 'AF Aktif' : 'Siap Scan'}
                         </span>
                       </>
                     ) : (
@@ -1067,6 +1205,22 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
 
                   {/* Camera Action Buttons */}
                   <div className="flex items-center gap-1.5">
+                    {isCameraActive && (
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerAutoFocus()}
+                        className={`px-2 py-1 rounded-lg backdrop-blur-md border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                          isFocusing
+                            ? 'bg-amber-400 text-slate-950 border-amber-300'
+                            : 'bg-slate-900/80 text-white border-white/10 hover:bg-slate-800'
+                        }`}
+                        title="Picu Auto Focus Kamera (atau tap langsung pada layar kamera)"
+                      >
+                        <Focus className={`w-3.5 h-3.5 ${isFocusing ? 'animate-spin' : 'text-amber-300'}`} />
+                        <span className="hidden sm:inline">Auto Focus</span>
+                      </button>
+                    )}
+
                     {/* Torch Toggle (if available on mobile device) */}
                     {hasTorch && isCameraActive && (
                       <button
@@ -1083,7 +1237,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                       </button>
                     )}
 
-                    {/* Switch Camera Button (Front <-> Back / Laptop <-> Phone) */}
+                    {/* Switch Camera Button */}
                     <button
                       type="button"
                       onClick={handleToggleFacingMode}
@@ -1091,7 +1245,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                       title="Ganti Kamera (Kamera Depan / Belakang / Webcam)"
                     >
                       <SwitchCamera className="w-3.5 h-3.5 text-blue-300" />
-                      <span className="hidden sm:inline">Ganti Kamera</span>
+                      <span className="hidden sm:inline">Ganti</span>
                     </button>
 
                     {/* File Upload QR Fallback Button */}
@@ -1108,26 +1262,25 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
 
                 {/* 3. Reticle / QR Target Box Overlay */}
                 {isCameraActive && (
-                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none p-4">
-                    <div className={`relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl border-2 transition-all ${
-                      isQrDetectedFlash 
-                        ? 'border-emerald-400 bg-emerald-500/20 scale-105' 
-                        : 'border-emerald-400/80 bg-emerald-500/5'
+                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center pointer-events-none p-4 pb-12">
+                    <div className={`relative w-44 h-44 sm:w-48 sm:h-48 rounded-2xl border-2 transition-all ${
+                      isQrDetectedFlash
+                        ? 'border-emerald-400 bg-emerald-500/20 scale-105'
+                        : isFocusing
+                        ? 'border-amber-400 bg-amber-500/10'
+                        : 'border-emerald-400/85 bg-emerald-500/5'
                     }`}>
-                      {/* 4 Corner Markers */}
                       <span className="absolute -top-1 -left-1 w-5 h-5 border-t-4 border-l-4 border-emerald-400 rounded-tl-lg" />
                       <span className="absolute -top-1 -right-1 w-5 h-5 border-t-4 border-r-4 border-emerald-400 rounded-tr-lg" />
                       <span className="absolute -bottom-1 -left-1 w-5 h-5 border-b-4 border-l-4 border-emerald-400 rounded-bl-lg" />
                       <span className="absolute -bottom-1 -right-1 w-5 h-5 border-b-4 border-r-4 border-emerald-400 rounded-br-lg" />
 
-                      {/* Sweeping Laser Line Animation */}
                       {!isQrDetectedFlash && (
                         <div className="absolute inset-x-2 h-0.5 bg-gradient-to-r from-transparent via-emerald-400 to-transparent shadow-[0_0_8px_#34d399] animate-[bounce_2s_infinite]" />
                       )}
 
-                      {/* Detection Confirmation Overlay */}
                       {isQrDetectedFlash && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-2 bg-emerald-950/80 rounded-2xl animate-in zoom-in-95">
+                        <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-2 bg-emerald-950/85 rounded-2xl animate-in zoom-in-95">
                           <Check className="w-10 h-10 text-emerald-400 animate-bounce" />
                           <span className="text-xs font-extrabold text-white mt-1">QR Berhasil Terbaca!</span>
                           <span className="text-[10px] font-mono text-emerald-300 truncate max-w-[150px]">
@@ -1136,10 +1289,53 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                         </div>
                       )}
                     </div>
+                  </div>
+                )}
 
-                    <p className="text-[11px] font-semibold text-slate-200 mt-3 drop-shadow bg-slate-950/70 px-3 py-1 rounded-full backdrop-blur-xs">
-                      Arahkan kamera ke stiker QR unit barang
-                    </p>
+                {/* 3b. Bottom Live Camera Control Strip (Zoom + Jepret & Scan QR Shutter) */}
+                {isCameraActive && (
+                  <div
+                    onClick={e => e.stopPropagation()}
+                    className="absolute bottom-3 inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-auto"
+                  >
+                    <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-950/80 backdrop-blur-md border border-white/10 text-white text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => handleChangeZoom(-0.5)}
+                        disabled={zoomLevel <= 1}
+                        className="p-1 rounded hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                        title="Perkecil Zoom"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-1.5 font-mono tabular-nums text-amber-300">
+                        {zoomLevel.toFixed(1)}x
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeZoom(0.5)}
+                        disabled={zoomLevel >= maxZoom}
+                        className="p-1 rounded hover:bg-white/15 disabled:opacity-35 cursor-pointer"
+                        title="Perbesar Zoom untuk Stiker QR Kecil"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCaptureAndScanSnapshot}
+                      disabled={isCapturingSnapshot}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-lg cursor-pointer transition-all"
+                      title="Ambil foto tajam dan pindai QR Code tercetak secara mendalam"
+                    >
+                      {isCapturingSnapshot ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Aperture className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isCapturingSnapshot ? 'Memindai...' : 'Jepret & Scan QR'}</span>
+                    </button>
                   </div>
                 )}
 
@@ -1166,7 +1362,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                           Kamera Siap Diaktifkan
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          Klik tombol di bawah untuk mendeteksi kamera HP atau laptop Anda secara otomatis.
+                          Klik tombol di bawah untuk mendeteksi kamera HP atau laptop Anda dengan Auto Focus.
                         </p>
                       </div>
                     )}
@@ -1193,6 +1389,17 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                   </div>
                 )}
               </div>
+
+              {(scanHintMessage || (cameraError && isCameraActive)) && (
+                <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                  cameraError && isCameraActive
+                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                }`}>
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{cameraError && isCameraActive ? cameraError : scanHintMessage}</span>
+                </div>
+              )}
 
               {/* Manual QR Code Lookup */}
               <form onSubmit={handleLookupQrCode} className="space-y-2">
@@ -1707,22 +1914,33 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Unggah Foto Bukti Pemeriksaan / Serah Terima:
+                      Foto Bukti Pemeriksaan / Serah Terima:
                     </label>
-                    <label className="h-[60px] rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 flex items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
-                      <Upload className="w-4 h-4 text-[#002B66] dark:text-blue-400" />
-                      <span>
-                        {fotoBuktiUrl
-                          ? 'Foto Bukti Tersimpan (Klik untuk Ganti)'
-                          : 'Pilih File Foto Dokumentasi'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handlePhotoUpload}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="h-[60px] rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 flex items-center justify-center gap-1.5 text-xs font-bold text-[#002B66] dark:text-blue-300 cursor-pointer px-2 text-center">
+                        <Camera className="w-4 h-4 shrink-0" />
+                        <span>Ambil Foto Kamera</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      <label className="h-[60px] rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer px-2 text-center">
+                        <Upload className="w-4 h-4 text-[#002B66] dark:text-blue-400 shrink-0" />
+                        <span>
+                          {fotoBuktiUrl ? 'Ganti dari Galeri' : 'Upload Galeri'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
 

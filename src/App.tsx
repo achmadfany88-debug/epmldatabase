@@ -374,22 +374,47 @@ export default function App() {
       })
     );
 
+    // Cross-browser / cross-device Supabase Realtime Broadcast listener (works instantly even without publication changes)
+    const unsubGlobalBroadcast = SupabaseService.subscribeGlobalSync(signal => {
+      if (signal.scope === 'map') {
+        window.dispatchEvent(new CustomEvent('epml-jatim-map-sync-remote'));
+        return;
+      }
+      scheduleDebouncedHydration();
+    });
+
     const handleFocusOrVisibility = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastSyncAtRef.current < 4000) return;
+      if (Date.now() - lastSyncAtRef.current < 3000) return;
       void hydrateFromSupabase(Boolean(currentUser));
     };
 
+    const handleOnlineReconnect = () => {
+      void hydrateFromSupabase(Boolean(currentUser));
+    };
+
+    // Gentle visibility-gated background reconciliation every 15s so Chrome, Edge & all devices stay 100% balanced
+    const syncInterval = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (Date.now() - lastSyncAtRef.current < 12000) return;
+      void hydrateFromSupabase(Boolean(currentUser));
+    }, 15000);
+
     window.addEventListener('focus', handleFocusOrVisibility);
+    window.addEventListener('online', handleOnlineReconnect);
     document.addEventListener('visibilitychange', handleFocusOrVisibility);
 
     return () => {
       if (realtimeDebounceRef.current) {
         clearTimeout(realtimeDebounceRef.current);
       }
+      clearInterval(syncInterval);
       unsubscribers.forEach(unsub => unsub());
+      unsubGlobalBroadcast();
       window.removeEventListener('storage', handleCrossTabStorage);
       window.removeEventListener('focus', handleFocusOrVisibility);
+      window.removeEventListener('online', handleOnlineReconnect);
       document.removeEventListener('visibilitychange', handleFocusOrVisibility);
     };
   }, [currentUser, hydrateFromSupabase]);
@@ -466,6 +491,7 @@ export default function App() {
       currentUser?.role
     );
     if (saveRes.source === 'supabase') {
+      void SupabaseService.broadcastGlobalSync('bantuan');
       await hydrateFromSupabase(true);
     } else {
       handleRefreshData();
@@ -502,6 +528,7 @@ export default function App() {
     if (updated) {
       const saveRes = await bantuanRepository.save(updated, actor, currentUser?.role);
       if (saveRes.source === 'supabase') {
+        void SupabaseService.broadcastGlobalSync('bantuan');
         await hydrateFromSupabase(true);
       } else {
         handleRefreshData();

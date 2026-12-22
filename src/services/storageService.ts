@@ -639,7 +639,7 @@ export class StorageService {
       const qrPayload = this.buildQrTextPayload(item, copyIndex, totalCopies);
       const dataUrl = await QRCode.toDataURL(qrPayload, {
         errorCorrectionLevel: 'M',
-        margin: 1,
+        margin: 2,
         width: 320,
         color: {
           dark: '#002B66',

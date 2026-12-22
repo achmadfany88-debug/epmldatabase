@@ -42,6 +42,8 @@ export type StatusTahap =
   | 'Barang Diterima'
   | 'Penjadwalan Monitoring Bantuan';
 
+export type StatusPembayaranVendor = 'Belum Dibayar' | 'Sudah Dibayar';
+
 export type StatusKondisiFisik = 
   | 'Baik & Lengkap'
   | 'Perlu Perbaikan Ringan'
@@ -146,6 +148,7 @@ export interface BantuanItem {
   hargaSatuan: number;
   nominalBantuan: number;
   statusTahap: StatusTahap;
+  statusPembayaranVendor?: StatusPembayaranVendor;
   statusKondisiFisik: StatusKondisiFisik;
   kondisiPerItem?: KondisiItemBarang[];
   catatanKondisiFisik?: string;
@@ -241,6 +244,17 @@ export interface HeroSlideItem {
   caption?: string;
 }
 
+export interface PaguPilarLimits {
+  Edukasi: number;
+  'Pemberdayaan Masyarakat': number;
+  Lingkungan: number;
+}
+
+export interface PaguKategoriLimits {
+  'BI Driven': number;
+  Eksternal: number;
+}
+
 export interface LandingPageConfig {
   heroTitle: string;
   heroSubtitle: string;
@@ -266,6 +280,8 @@ export interface LandingPageConfig {
   heroSlideIntervalMs?: number;
   navyOverlayOpacity?: number; // 0 - 100 percentage for navy background overlay
   totalPaguTahunan?: number; // Total pagu alokasi EPML tahunan yang dapat disesuaikan/diedit
+  paguPerPilar?: PaguPilarLimits; // Plafon limit pagu per pilar EPML (Edukasi, Pemberdayaan Masyarakat, Lingkungan)
+  paguPerKategori?: PaguKategoriLimits; // Plafon limit pagu per kategori inisiatif (BI Driven, Eksternal)
   backgroundType: 'image' | 'video';
   backgroundUrl: string;
   contactEmail: string;

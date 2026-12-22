@@ -794,7 +794,9 @@ export const MigrationService = {
             driveBackupFolderUrl: sourceConfig.driveBackupFolderUrl,
             driveLastBackupFileId: sourceConfig.driveLastBackupFileId,
             driveLastBackupWebViewLink: sourceConfig.driveLastBackupWebViewLink,
-            driveLastBackupAt: sourceConfig.driveLastBackupAt
+            driveLastBackupAt: sourceConfig.driveLastBackupAt,
+            paguPerPilar: sourceConfig.paguPerPilar,
+            paguPerKategori: sourceConfig.paguPerKategori
           }
         },
         { onConflict: 'id' }

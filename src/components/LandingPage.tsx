@@ -9,6 +9,7 @@ import { MapVisualization } from './map/MapVisualization';
 import { EPML_ARTIKEL } from '../data/initialData';
 import { ImageLightboxModal } from './common/ImageLightboxModal';
 import { KalenderSurveiMonitoring } from './admin/KalenderSurveiMonitoring';
+import { calculateBudgetSummary } from '../utils/realisasiHelper';
 import { 
   CheckCircle2, 
   MapPin, 
@@ -25,7 +26,8 @@ import {
   Calendar, 
   Layers, 
   Sparkles,
-  ZoomIn
+  ZoomIn,
+  TrendingUp
 } from 'lucide-react';
 
 interface LandingPageProps {
@@ -63,10 +65,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     });
   }, [bantuanList, selectedYear, selectedQuarter]);
 
-  // KPI Calculations
-  const totalRealisasi = useMemo(() => {
-    return filteredBantuanList.reduce((acc, curr) => acc + curr.nominalBantuan, 0);
+  // KPI Calculations: Prognosa (biaya awal / data kotor terinput) vs Realisasi (barang diterima / pembayaran vendor terjadi)
+  const budgetSummary = useMemo(() => {
+    return calculateBudgetSummary(filteredBantuanList);
   }, [filteredBantuanList]);
+
+  const totalPrognosa = budgetSummary.totalPrognosa;
+  const totalRealisasi = budgetSummary.totalRealisasi;
+  const jumlahTerealisasi = budgetSummary.jumlahTerealisasi;
 
   const totalPenerima = filteredBantuanList.length;
   const uniqueKabupaten = useMemo(() => {
@@ -397,20 +403,42 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </div>
 
-        {/* 4 Cards Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Card 1: Realisasi Bantuan */}
+        {/* 5 Cards Grid: Prognosa, Realisasi, Lembaga Penerima, Cakupan Wilayah, Progres Distribusi */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {/* Card 1: Prognosa Bantuan (Biaya Awal / Data Kotor Sebelum Realisasi) */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
+            <div className="w-12 h-12 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Prognosa Bantuan</p>
+              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                Rp {(totalPrognosa / 1000000000).toFixed(2)} M
+              </p>
+              <p className="text-[11px] text-slate-400 tabular-nums truncate" title={`Biaya awal terinput: Rp ${totalPrognosa.toLocaleString('id-ID')}`}>
+                Total Rp {totalPrognosa.toLocaleString('id-ID')}
+              </p>
+              <p className="text-[10px] text-sky-700 dark:text-sky-400 font-medium mt-0.5">
+                Data awal ({budgetSummary.jumlahPrognosa} usulan)
+              </p>
+            </div>
+          </div>
+
+          {/* Card 2: Realisasi Bantuan (Hanya Barang Diterima / Pembayaran Vendor Terjadi) */}
           <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
             <div className="w-12 h-12 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 flex items-center justify-center shrink-0">
               <Package className="w-6 h-6" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Realisasi Bantuan</p>
               <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                 Rp {(totalRealisasi / 1000000000).toFixed(2)} M
               </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">
+              <p className="text-[11px] text-slate-400 tabular-nums truncate" title={`Realisasi diterima / dibayar vendor: Rp ${totalRealisasi.toLocaleString('id-ID')}`}>
                 Total Rp {totalRealisasi.toLocaleString('id-ID')}
+              </p>
+              <p className="text-[10px] text-blue-800 dark:text-blue-300 font-medium mt-0.5">
+                {jumlahTerealisasi} diterima / dibayar vendor
               </p>
             </div>
           </div>

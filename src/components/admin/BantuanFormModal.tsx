@@ -32,6 +32,7 @@ import {
   SpesifikasiItemBarang,
   StatusAsesmen, 
   StatusKondisiFisik, 
+  StatusPembayaranVendor,
   StatusTahap,
   VendorItem 
 } from '../../types';
@@ -100,6 +101,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       hargaSatuan: 0,
       nominalBantuan: 0,
       statusTahap: 'Pengadaan',
+      statusPembayaranVendor: 'Belum Dibayar',
       statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
       catatanKondisiFisik: '',
       tanggalPenyaluran: new Date().toISOString().slice(0, 10),
@@ -364,6 +366,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         hargaSatuan: 0,
         nominalBantuan: 0,
         statusTahap: 'Pengadaan',
+        statusPembayaranVendor: 'Belum Dibayar',
         statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
         catatanKondisiFisik: '',
         tanggalPenyaluran: new Date().toISOString().slice(0, 10),
@@ -781,6 +784,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       hargaSatuan: allVendorItems[0]?.hargaSatuan || 0,
       nominalBantuan: totalNominalBantuan,
       statusTahap: (formData.statusTahap as StatusTahap) || 'Pengadaan',
+      statusPembayaranVendor: (formData.statusPembayaranVendor as StatusPembayaranVendor) || 'Belum Dibayar',
       statusKondisiFisik: (formData.statusKondisiFisik as StatusKondisiFisik) || 'Belum Diterima / Tahap Asesmen',
       catatanKondisiFisik: formData.catatanKondisiFisik || '',
       tanggalPenyaluran: formData.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
@@ -1586,6 +1590,28 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Status Pembayaran ke Vendor *
+                </label>
+                <select
+                  value={formData.statusPembayaranVendor || 'Belum Dibayar'}
+                  onChange={e =>
+                    setFormData({
+                      ...formData,
+                      statusPembayaranVendor: e.target.value as StatusPembayaranVendor
+                    })
+                  }
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
+                >
+                  <option value="Belum Dibayar">Belum Dibayar (Masuk Prognosa / Biaya Awal)</option>
+                  <option value="Sudah Dibayar">Sudah Dibayar ke Vendor (Masuk Realisasi)</option>
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Nominal masuk ke Realisasi jika barang sudah diterima atau pembayaran vendor sudah terjadi.
+                </p>
               </div>
 
               <div>

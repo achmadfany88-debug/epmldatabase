@@ -1098,6 +1098,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       setIsEditorOpen(false);
       setIsMapUploadOpen(false);
       broadcastMapSync();
+      void SupabaseService.broadcastGlobalSync('map');
 
       if (regionRes.success && !baseMapError) {
         setMapLockMeta({
@@ -1162,6 +1163,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
         setMapLockMeta({ updatedBy: actorName, updatedAt: saved.data.updatedAt });
       }
       broadcastMapSync();
+      void SupabaseService.broadcastGlobalSync('map');
       triggerNotice(
         compressed.wasCompressed
           ? `Peta baru "${file.name}" dikompresi (${formatFileSizeKb(compressed.originalSizeBytes)} → ${formatFileSizeKb(compressed.compressedSizeBytes)}), tersimpan ke Supabase & terkunci!`

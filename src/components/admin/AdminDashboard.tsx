@@ -14,6 +14,7 @@ import {
   MigrationService,
   MigrationDryRunReport
 } from '../../services/migrationService';
+import { calculateBudgetSummary, isBantuanTerealisasi } from '../../utils/realisasiHelper';
 import {
   bantuanRepository,
   vendorRepository,
@@ -44,7 +45,9 @@ import {
   BantuanItem, 
   JadwalSurveiMonitoringItem,
   KategoriSumberBantuan,
-  LandingPageConfig, 
+  LandingPageConfig,
+  PaguKategoriLimits,
+  PaguPilarLimits,
   SystemAuditLog, 
   UserAccount, 
   UserRole,
@@ -54,7 +57,7 @@ import { PetaJawaTimur } from '../map/PetaJawaTimur';
 import { VendorManagement } from './VendorManagement';
 import { EditDashboardTab } from './EditDashboardTab';
 import { ArtikelBeritaManagement } from './ArtikelBeritaManagement';
-import { EditPaguModal } from './EditPaguModal';
+import { EditPaguModal, PaguLimitsPayload } from './EditPaguModal';
 import { BulkImportBantuanModal } from './BulkImportBantuanModal';
 import { BantuanChartsPanel } from './BantuanChartsPanel';
 import { HasilTrackingMonitoringTab } from './HasilTrackingMonitoringTab';
@@ -317,8 +320,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }, 6500);
       return;
     }
-    if (res.success && res.source === 'supabase' && onHydrateFromSupabase) {
-      void onHydrateFromSupabase();
+    if (res.success && res.source === 'supabase') {
+      void SupabaseService.broadcastGlobalSync('admin_mutation');
+      if (onHydrateFromSupabase) {
+        void onHydrateFromSupabase();
+      }
     }
   };
 
@@ -577,48 +583,101 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [landingConfig.totalPaguTahunan]);
 
-  const handleSaveAnnualPagu = (newPagu: number, _catatan?: string) => {
+  const handleSaveAnnualPagu = (
+    newPagu: number,
+    catatan?: string,
+    limits?: PaguLimitsPayload
+  ) => {
     if (isReadOnlyRole) return;
     StorageService.saveAnnualPagu(newPagu, currentUser.namaLengkap);
     setAnnualPagu(newPagu);
     const updatedLanding: LandingPageConfig = {
       ...StorageService.getLandingConfig(),
       ...landingConfig,
-      totalPaguTahunan: newPagu
+      totalPaguTahunan: newPagu,
+      ...(limits
+        ? {
+            paguPerPilar: limits.paguPerPilar,
+            paguPerKategori: limits.paguPerKategori
+          }
+        : {})
     };
+    StorageService.saveLandingConfig(updatedLanding, currentUser.namaLengkap);
+    if (catatan) {
+      StorageService.logAudit({
+        username: currentUser.namaLengkap,
+        role: currentUser.role,
+        aksi: 'UPDATE_LIMIT_PAGU',
+        target: 'MAIN_CONFIG',
+        detail: `Pembaruan Total Pagu (Rp ${newPagu.toLocaleString('id-ID')}) & Limit Plafon Pilar/Kategori. Catatan: ${catatan}`,
+        status: 'SUCCESS'
+      });
+    }
     setLocalConfig(updatedLanding);
     void configRepository
       .saveSystemConfig(updatedLanding, currentUser.namaLengkap)
-      .then(notifySupabaseSyncResult);
+      .then(res => {
+        notifySupabaseSyncResult(res);
+        void SupabaseService.broadcastGlobalSync('config');
+      });
     onUpdateLandingConfig(updatedLanding);
     onRefreshData();
   };
 
-  // Calculations for Financial Dashboard
-  const totalRealisasi = useMemo(() => 
-    bantuanList.reduce((acc, curr) => acc + curr.nominalBantuan, 0), 
-    [bantuanList]
+  const paguPerPilar: PaguPilarLimits = useMemo(
+    () => ({
+      Edukasi: Number(landingConfig.paguPerPilar?.Edukasi || 0),
+      'Pemberdayaan Masyarakat': Number(
+        landingConfig.paguPerPilar?.['Pemberdayaan Masyarakat'] || 0
+      ),
+      Lingkungan: Number(landingConfig.paguPerPilar?.Lingkungan || 0)
+    }),
+    [landingConfig.paguPerPilar]
   );
+
+  const paguPerKategori: PaguKategoriLimits = useMemo(
+    () => ({
+      'BI Driven': Number(landingConfig.paguPerKategori?.['BI Driven'] || 0),
+      Eksternal: Number(landingConfig.paguPerKategori?.Eksternal || 0)
+    }),
+    [landingConfig.paguPerKategori]
+  );
+
+  // Calculations for Financial Dashboard: Prognosa (biaya awal terinput) vs Realisasi (diterima / dibayar vendor)
+  const budgetSummary = useMemo(() => calculateBudgetSummary(bantuanList), [bantuanList]);
+  const totalPrognosa = budgetSummary.totalPrognosa;
+  const totalRealisasi = budgetSummary.totalRealisasi;
   const totalPaguJatim = annualPagu;
   const sisaPaguJatim = Math.max(0, totalPaguJatim - totalRealisasi);
   const persentaseSerapan = totalPaguJatim > 0 ? ((totalRealisasi / totalPaguJatim) * 100).toFixed(1) : '0';
+  const persentasePrognosa = totalPaguJatim > 0 ? ((totalPrognosa / totalPaguJatim) * 100).toFixed(1) : '0';
 
-  // Quarterly breakdown
+  // Quarterly breakdown (Realisasi per triwulan)
   const perTriwulan = useMemo(() => {
     const res = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
     bantuanList.forEach(b => {
-      if (res[b.triwulan] !== undefined) {
+      if (res[b.triwulan] !== undefined && isBantuanTerealisasi(b)) {
         res[b.triwulan] += b.nominalBantuan;
       }
     });
     return res;
   }, [bantuanList]);
 
-  // Pillar breakdown
+  // Pillar breakdown (Realisasi & Prognosa per pilar)
   const perPilar = useMemo(() => {
-    const res = { Edukasi: 0, 'Pemberdayaan Masyarakat': 0, Lingkungan: 0 };
+    const res: PaguPilarLimits = { Edukasi: 0, 'Pemberdayaan Masyarakat': 0, Lingkungan: 0 };
     bantuanList.forEach(b => {
-      if (res[b.kategoriBantuan] !== undefined) {
+      if (res[b.kategoriBantuan] !== undefined && isBantuanTerealisasi(b)) {
+        res[b.kategoriBantuan] += b.nominalBantuan;
+      }
+    });
+    return res;
+  }, [bantuanList]);
+
+  const perPilarPrognosa = useMemo(() => {
+    const res: PaguPilarLimits = { Edukasi: 0, 'Pemberdayaan Masyarakat': 0, Lingkungan: 0 };
+    bantuanList.forEach(b => {
+      if (res[b.kategoriBantuan] !== undefined && b.statusAsesmen !== 'Ditolak') {
         res[b.kategoriBantuan] += b.nominalBantuan;
       }
     });
@@ -631,18 +690,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       'BI Driven': {
         count: 0,
         nominal: 0,
+        prognosa: 0,
         pilar: { Edukasi: 0, 'Pemberdayaan Masyarakat': 0, Lingkungan: 0 }
       },
       Eksternal: {
         count: 0,
         nominal: 0,
+        prognosa: 0,
         pilar: { Edukasi: 0, 'Pemberdayaan Masyarakat': 0, Lingkungan: 0 }
       }
     };
     bantuanList.forEach(b => {
       const kat: KategoriSumberBantuan = b.kategoriInisiatif === 'Eksternal' ? 'Eksternal' : 'BI Driven';
       res[kat].count += 1;
-      res[kat].nominal += b.nominalBantuan;
+      if (b.statusAsesmen !== 'Ditolak') {
+        res[kat].prognosa += b.nominalBantuan;
+      }
+      if (isBantuanTerealisasi(b)) {
+        res[kat].nominal += b.nominalBantuan;
+      }
       if (res[kat].pilar[b.kategoriBantuan] !== undefined) {
         res[kat].pilar[b.kategoriBantuan] += 1;
       }
@@ -1523,7 +1589,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {activeTab === 'ANALYTICS' && (
           <div className="space-y-6 animate-in fade-in duration-150">
             {/* Top Real-time Budget KPIs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
               <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs relative group">
                 <div className="flex items-start justify-between">
                   <p className="text-xs text-slate-500 font-medium">Total Pagu Alokasi EPML Jatim</p>
@@ -1542,13 +1608,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <p className="text-[11px] text-slate-400 mt-1">Ditetapkan untuk 13 Wilayah Kerja Kab/Kota</p>
               </div>
 
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-sky-200/80 dark:border-sky-900/60 shadow-xs">
+                <p className="text-xs text-slate-500 font-medium">Prognosa Anggaran (Biaya Awal)</p>
+                <p className="text-xl font-bold text-sky-700 dark:text-sky-400 tabular-nums mt-1">
+                  Rp {(totalPrognosa / 1000000000).toFixed(2)} Milyar
+                </p>
+                <p className="text-[11px] text-sky-800 dark:text-sky-300 font-medium mt-1 tabular-nums">
+                  Rp {totalPrognosa.toLocaleString('id-ID')} ({persentasePrognosa}% pagu)
+                </p>
+              </div>
+
               <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
                 <p className="text-xs text-slate-500 font-medium">Realisasi Penyaluran Bantuan</p>
                 <p className="text-xl font-bold text-blue-950 dark:text-blue-400 tabular-nums mt-1">
                   Rp {(totalRealisasi / 1000000000).toFixed(2)} Milyar
                 </p>
                 <p className="text-[11px] text-blue-800 dark:text-blue-300 font-medium mt-1">
-                  Serapan: {persentaseSerapan}% dari total pagu
+                  Serapan: {persentaseSerapan}% ({budgetSummary.jumlahTerealisasi} diterima / dibayar)
                 </p>
               </div>
 
@@ -1557,7 +1633,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <p className="text-xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-1">
                   Rp {(sisaPaguJatim / 1000000000).toFixed(2)} Milyar
                 </p>
-                <p className="text-[11px] text-slate-400 mt-1">Siap dialokasikan pada usulan berikutnya</p>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Berdasarkan realisasi aktual dari total pagu
+                </p>
               </div>
 
               <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
@@ -1593,6 +1671,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-bold">
                     Total Penerima: {bantuanList.length} Lembaga
                   </span>
+                  {!isReadOnlyRole && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditPaguModalOpen(true)}
+                      className="px-2.5 py-1 rounded-md bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800 font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <Edit className="w-3 h-3" />
+                      <span>Atur Limit Pagu</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1601,36 +1689,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   const data = perKategoriInisiatif[katKey];
                   const pctCount = bantuanList.length > 0 ? Math.round((data.count / bantuanList.length) * 100) : 0;
                   const pctNominal = totalRealisasi > 0 ? Math.round((data.nominal / totalRealisasi) * 100) : 0;
+                  const plafon = paguPerKategori[katKey] || 0;
+                  const hasLimit = plafon > 0;
+                  const pctAgainstPlafon = hasLimit ? Math.round((data.nominal / plafon) * 100) : pctNominal;
+                  const pctPrognosaAgainstPlafon = hasLimit ? Math.round((data.prognosa / plafon) * 100) : 0;
+                  const sisaPlafon = plafon - data.nominal;
+                  const isOverLimit = hasLimit && (data.nominal > plafon || data.prognosa > plafon);
+                  const isNearLimit = hasLimit && !isOverLimit && Math.max(pctAgainstPlafon, pctPrognosaAgainstPlafon) >= 80;
                   const isBiDriven = katKey === 'BI Driven';
 
                   return (
                     <div
                       key={katKey}
                       className={`p-4 rounded-xl border ${
-                        isBiDriven
+                        isOverLimit
+                          ? 'bg-rose-50/60 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800'
+                          : isBiDriven
                           ? 'bg-blue-50/40 dark:bg-blue-950/30 border-blue-200/80 dark:border-blue-800/60'
                           : 'bg-teal-50/40 dark:bg-teal-950/30 border-teal-200/80 dark:border-teal-800/60'
                       } space-y-3`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold ${
-                              isBiDriven
-                                ? 'bg-blue-900 text-white'
-                                : 'bg-teal-700 text-white'
-                            }`}
-                          >
-                            <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                            Kategori: {katKey}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold ${
+                                isBiDriven
+                                  ? 'bg-blue-900 text-white'
+                                  : 'bg-teal-700 text-white'
+                              }`}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                              Kategori: {katKey}
+                            </span>
+                            {hasLimit ? (
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                  isOverLimit
+                                    ? 'bg-rose-600 text-white'
+                                    : isNearLimit
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                                }`}
+                              >
+                                {isOverLimit
+                                  ? 'Melebihi Limit'
+                                  : isNearLimit
+                                  ? 'Mendekati Limit'
+                                  : 'Dalam Batas Plafon'}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                                Limit Belum Diatur
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                             {isBiDriven
                               ? 'Program strategis inisiatif langsung KPw Bank Indonesia Provinsi Jawa Timur'
                               : 'Program usulan kemitraan / pemangku kepentingan eksternal daerah'}
                           </p>
                         </div>
-                        <div className="text-right">
+                        <div className="text-right shrink-0">
                           <span className="text-xl font-bold text-slate-900 dark:text-slate-100 tabular-nums block">
                             {data.count} Penerima
                           </span>
@@ -1640,19 +1760,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
 
+                      {/* Limit Plafon Control Summary */}
+                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">Limit Plafon</span>
+                          <span className="font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
+                            {hasLimit ? `Rp ${plafon.toLocaleString('id-ID')}` : 'Belum Diatur'}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800">
+                          <span className="text-[10px] text-amber-700 dark:text-amber-400 block">Prognosa</span>
+                          <span className="font-bold text-amber-800 dark:text-amber-300 font-mono tabular-nums">
+                            Rp {data.prognosa.toLocaleString('id-ID')}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">
+                            {hasLimit ? 'Sisa Plafon' : 'Realisasi'}
+                          </span>
+                          <span
+                            className={`font-bold font-mono tabular-nums ${
+                              hasLimit
+                                ? sisaPlafon < 0
+                                  ? 'text-rose-600'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {hasLimit
+                              ? `${sisaPlafon < 0 ? '-' : ''}Rp ${Math.abs(sisaPlafon).toLocaleString('id-ID')}`
+                              : `Rp ${data.nominal.toLocaleString('id-ID')}`}
+                          </span>
+                        </div>
+                      </div>
+
                       <div className="space-y-1">
                         <div className="flex justify-between text-xs">
-                          <span className="text-slate-600 dark:text-slate-300 font-medium">Realisasi Anggaran {katKey}</span>
+                          <span className="text-slate-600 dark:text-slate-300 font-medium">
+                            Realisasi Aktual {katKey}
+                          </span>
                           <span className="font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                            Rp {data.nominal.toLocaleString('id-ID')} ({pctNominal}%)
+                            Rp {data.nominal.toLocaleString('id-ID')} (
+                            {hasLimit ? `${pctAgainstPlafon}% plafon` : `${pctNominal}% total`})
                           </span>
                         </div>
                         <div className="w-full h-2.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
-                              isBiDriven ? 'bg-blue-900 dark:bg-blue-500' : 'bg-teal-600 dark:bg-teal-400'
+                              isOverLimit
+                                ? 'bg-rose-600'
+                                : isNearLimit
+                                ? 'bg-amber-500'
+                                : isBiDriven
+                                ? 'bg-blue-900 dark:bg-blue-500'
+                                : 'bg-teal-600 dark:bg-teal-400'
                             }`}
-                            style={{ width: `${pctNominal}%` }}
+                            style={{ width: `${Math.min(100, pctAgainstPlafon)}%` }}
                           />
                         </div>
                       </div>
@@ -1686,7 +1849,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* Quarterly & Annual Visualization Strip */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Triwulanan Q1 - Q4 */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="lg:col-span-6 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
                     Realisasi Anggaran Per Triwulan (Q1 - Q4)
@@ -1718,35 +1881,138 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {/* Pillars Distribution Breakdown */}
-              <div className="lg:col-span-5 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 mb-4">
-                  Sebaran Anggaran Berdasarkan Pilar EPML
-                </h3>
-                <div className="space-y-4">
-                  <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-100 dark:border-blue-900/40">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-blue-950 dark:text-blue-300">1. EPML Edukasi</span>
-                      <span className="tabular-nums">Rp {perPilar.Edukasi.toLocaleString('id-ID')}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">Lab Vokasi Komputer, Smart Board, Literasi</p>
+              {/* Pillars Distribution & Plafon Limit Control */}
+              <div className="lg:col-span-6 bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                      Kontrol Limit Pagu Berdasarkan Pilar EPML
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Plafon, Prognosa, Realisasi &amp; Sisa Limit tiap pilar
+                    </p>
                   </div>
+                  {!isReadOnlyRole && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditPaguModalOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 text-blue-900 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Edit className="w-3 h-3" />
+                      <span>Atur Plafon</span>
+                    </button>
+                  )}
+                </div>
 
-                  <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/40">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-emerald-950 dark:text-emerald-300">2. Pemberdayaan Masyarakat</span>
-                      <span className="tabular-nums">Rp {perPilar['Pemberdayaan Masyarakat'].toLocaleString('id-ID')}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">Mesin Kopi, Alat Kulit & Batik, Fasilitasi UMKM</p>
-                  </div>
+                <div className="space-y-3">
+                  {(
+                    [
+                      {
+                        key: 'Edukasi',
+                        title: '1. EPML Edukasi',
+                        desc: 'Lab Vokasi Komputer, Smart Board, Literasi',
+                        boxClass: 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-100 dark:border-blue-900/50',
+                        titleClass: 'text-blue-950 dark:text-blue-300',
+                        barClass: 'bg-blue-900 dark:bg-blue-500'
+                      },
+                      {
+                        key: 'Pemberdayaan Masyarakat',
+                        title: '2. Pemberdayaan Masyarakat',
+                        desc: 'Mesin Kopi, Alat Kulit & Batik, Fasilitasi UMKM',
+                        boxClass: 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-100 dark:border-emerald-900/50',
+                        titleClass: 'text-emerald-950 dark:text-emerald-300',
+                        barClass: 'bg-emerald-600 dark:bg-emerald-500'
+                      },
+                      {
+                        key: 'Lingkungan',
+                        title: '3. EPML Lingkungan',
+                        desc: 'Perahu Listrik, Biogas, Mesin Olah Sampah Plastik',
+                        boxClass: 'bg-teal-50/70 dark:bg-teal-950/40 border-teal-100 dark:border-teal-900/50',
+                        titleClass: 'text-teal-950 dark:text-teal-300',
+                        barClass: 'bg-teal-600 dark:bg-teal-400'
+                      }
+                    ] as const
+                  ).map(pilar => {
+                    const realVal = perPilar[pilar.key];
+                    const progVal = perPilarPrognosa[pilar.key];
+                    const plafon = paguPerPilar[pilar.key] || 0;
+                    const hasLimit = plafon > 0;
+                    const pctReal = hasLimit
+                      ? Math.round((realVal / plafon) * 100)
+                      : totalRealisasi > 0
+                      ? Math.round((realVal / totalRealisasi) * 100)
+                      : 0;
+                    const pctProg = hasLimit ? Math.round((progVal / plafon) * 100) : 0;
+                    const sisa = plafon - realVal;
+                    const isOver = hasLimit && (realVal > plafon || progVal > plafon);
+                    const isNear = hasLimit && !isOver && Math.max(pctReal, pctProg) >= 80;
 
-                  <div className="p-3 rounded-lg bg-teal-50 dark:bg-teal-950/40 border border-teal-100 dark:border-teal-900/40">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-teal-950 dark:text-teal-300">3. EPML Lingkungan</span>
-                      <span className="tabular-nums">Rp {perPilar.Lingkungan.toLocaleString('id-ID')}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5">Perahu Listrik, Biogas, Mesin Olah Sampah Plastik</p>
-                  </div>
+                    return (
+                      <div
+                        key={pilar.key}
+                        className={`p-3 rounded-xl border space-y-2 ${
+                          isOver
+                            ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800'
+                            : pilar.boxClass
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`text-xs font-bold ${pilar.titleClass}`}>
+                                {pilar.title}
+                              </span>
+                              {hasLimit ? (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                                    isOver
+                                      ? 'bg-rose-600 text-white'
+                                      : isNear
+                                      ? 'bg-amber-500 text-slate-950'
+                                      : 'bg-white/90 dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
+                                  }`}
+                                >
+                                  {isOver ? 'Over Limit' : isNear ? 'Mendekati Limit' : 'Aman'}
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-white/70 dark:bg-slate-900/70 text-slate-500">
+                                  Plafon Belum Diatur
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500 mt-0.5">{pilar.desc}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100 block">
+                              Realisasi: Rp {realVal.toLocaleString('id-ID')}
+                            </span>
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums">
+                              Prognosa: Rp {progVal.toLocaleString('id-ID')}
+                            </span>
+                          </div>
+                        </div>
+
+                        {hasLimit && (
+                          <div className="space-y-1">
+                            <div className="flex justify-between text-[10px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                              <span>Plafon: Rp {plafon.toLocaleString('id-ID')}</span>
+                              <span className={sisa < 0 ? 'text-rose-600 font-bold' : 'text-emerald-700 dark:text-emerald-400'}>
+                                Sisa: {sisa < 0 ? '-' : ''}Rp {Math.abs(sisa).toLocaleString('id-ID')} ({pctReal}%)
+                              </span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-white/90 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${
+                                  isOver ? 'bg-rose-600' : isNear ? 'bg-amber-500' : pilar.barClass
+                                }`}
+                                style={{ width: `${Math.min(100, pctReal)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -3634,11 +3900,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Storage ({EPML_STORAGE_BUCKET}):{' '}
                       {supabaseHealth.storageBucketReady ? 'Siap' : 'Belum Aktif'}
                     </span>
+                    <span>•</span>
+                    <span>
+                      Realtime Sync:{' '}
+                      {supabaseHealth.realtimeReady ? 'Aktif' : 'Fallback Auto-Sync'}
+                    </span>
                   </div>
                   <p className="text-[11px] opacity-90">{supabaseHealth.message}</p>
                   {supabaseHealth.storageMessage && (
                     <p className="text-[11px] opacity-90">
                       Storage: {supabaseHealth.storageMessage}
+                    </p>
+                  )}
+                  {supabaseHealth.realtimeMessage && (
+                    <p className="text-[11px] opacity-90">
+                      Realtime: {supabaseHealth.realtimeMessage}
                     </p>
                   )}
                 </div>
@@ -4260,12 +4536,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </main>
       </div>
 
-      {/* Edit Pagu Modal */}
+      {/* Edit Pagu & Limit Plafon Modal */}
       <EditPaguModal
         isOpen={isEditPaguModalOpen}
         onClose={() => setIsEditPaguModalOpen(false)}
         currentPagu={annualPagu}
         totalRealisasi={totalRealisasi}
+        totalPrognosa={totalPrognosa}
+        currentPaguPerPilar={paguPerPilar}
+        currentPaguPerKategori={paguPerKategori}
+        realisasiPerPilar={perPilar}
+        realisasiPerKategori={{
+          'BI Driven': perKategoriInisiatif['BI Driven'].nominal,
+          Eksternal: perKategoriInisiatif.Eksternal.nominal
+        }}
         onSavePagu={handleSaveAnnualPagu}
       />
 

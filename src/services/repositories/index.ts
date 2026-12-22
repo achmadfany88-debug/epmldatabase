@@ -187,6 +187,11 @@ function mapDbRowToBantuanItem(
     hargaSatuan: Number(row.harga_satuan ?? existingLocal?.hargaSatuan ?? 0),
     nominalBantuan: Number(row.nominal_bantuan ?? existingLocal?.nominalBantuan ?? 0),
     statusTahap: row.status_tahap || existingLocal?.statusTahap || 'Pengadaan',
+    statusPembayaranVendor:
+      driveMeta.statusPembayaranVendor === 'Sudah Dibayar' ||
+      driveMeta.statusPembayaranVendor === 'Belum Dibayar'
+        ? driveMeta.statusPembayaranVendor
+        : existingLocal?.statusPembayaranVendor || 'Belum Dibayar',
     statusKondisiFisik:
       row.status_kondisi_fisik || existingLocal?.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
     catatanKondisiFisik: row.catatan_kondisi_fisik || existingLocal?.catatanKondisiFisik || '',
@@ -510,7 +515,8 @@ export const bantuanRepository = {
           driveRecipientFolderName: item.driveRecipientFolderName,
           driveRecipientFolderUrl: item.driveRecipientFolderUrl,
           driveUploadedPhotoMap: item.driveUploadedPhotoMap,
-          driveLastSyncedAt: item.driveLastSyncedAt
+          driveLastSyncedAt: item.driveLastSyncedAt,
+          statusPembayaranVendor: item.statusPembayaranVendor || 'Belum Dibayar'
         };
 
         // Check existing row first so UPDATE does not trigger INSERT RLS policy (critical for PIC role)
@@ -2139,7 +2145,9 @@ export const configRepository = {
               driveLastBackupFileId: driveCfg.driveLastBackupFileId || localConfig.driveLastBackupFileId,
               driveLastBackupWebViewLink:
                 driveCfg.driveLastBackupWebViewLink || localConfig.driveLastBackupWebViewLink,
-              driveLastBackupAt: driveCfg.driveLastBackupAt || localConfig.driveLastBackupAt
+              driveLastBackupAt: driveCfg.driveLastBackupAt || localConfig.driveLastBackupAt,
+              paguPerPilar: driveCfg.paguPerPilar || localConfig.paguPerPilar,
+              paguPerKategori: driveCfg.paguPerKategori || localConfig.paguPerKategori
             }
           };
         }
@@ -2183,7 +2191,9 @@ export const configRepository = {
               driveBackupFolderUrl: config.driveBackupFolderUrl,
               driveLastBackupFileId: config.driveLastBackupFileId,
               driveLastBackupWebViewLink: config.driveLastBackupWebViewLink,
-              driveLastBackupAt: config.driveLastBackupAt
+              driveLastBackupAt: config.driveLastBackupAt,
+              paguPerPilar: config.paguPerPilar,
+              paguPerKategori: config.paguPerKategori
             }
           },
           { onConflict: 'id' }
