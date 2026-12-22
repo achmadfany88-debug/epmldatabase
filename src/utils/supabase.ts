@@ -6,19 +6,60 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 /**
+ * Normalizes environment values in case a `.env` line (`KEY=VALUE`) or surrounding quotes
+ * were accidentally pasted into a Secret field.
+ */
+function sanitizeEnvValue(raw: string | undefined, expectedKeys: string[]): string {
+  let value = (raw || '').trim();
+  for (const key of expectedKeys) {
+    const prefix = `${key}=`;
+    if (value.startsWith(prefix)) {
+      value = value.slice(prefix.length).trim();
+    }
+  }
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
+/**
  * Supabase configuration using Vite environment variables:
  * - VITE_SUPABASE_URL
  * - VITE_SUPABASE_PUBLISHABLE_KEY (with fallback to VITE_SUPABASE_ANON_KEY)
  */
-const supabaseUrl: string = (
-  import.meta.env?.VITE_SUPABASE_URL || ''
-).trim();
+const rawSupabaseUrl: string =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? import.meta.env.VITE_SUPABASE_URL || ''
+    : '';
 
-const supabasePublishableKey: string = (
-  import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-  ''
-).trim();
+const rawSupabasePublishableKey: string =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || ''
+    : '';
+
+const rawSupabaseAnonKey: string =
+  typeof import.meta !== 'undefined' && import.meta.env
+    ? import.meta.env.VITE_SUPABASE_ANON_KEY || ''
+    : '';
+
+const supabaseUrl: string = sanitizeEnvValue(rawSupabaseUrl, [
+  'VITE_SUPABASE_URL',
+  'SUPABASE_URL'
+]);
+
+const supabasePublishableKey: string =
+  sanitizeEnvValue(rawSupabasePublishableKey, [
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+    'SUPABASE_PUBLISHABLE_KEY'
+  ]) ||
+  sanitizeEnvValue(rawSupabaseAnonKey, [
+    'VITE_SUPABASE_ANON_KEY',
+    'SUPABASE_ANON_KEY'
+  ]);
 
 /**
  * Defensive check to ensure a Supabase secret/service_role key is NEVER used in frontend code.
