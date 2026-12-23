@@ -17,7 +17,7 @@
  * - APP_PUBLIC_ORIGIN (comma-separated allowed origins)
  */
 
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const VALID_ROLES = [
   'Super Admin',
@@ -208,15 +208,16 @@ Deno.serve(async (req: Request) => {
     }
 
     // 2. Verify caller is active Super Admin from authoritative public.user_profiles
-    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false }
-    });
-
-    const { data: callerProfile, error: callerProfileErr } = await adminClient
+    // Query via callerClient (RLS allows id = auth.uid()) so it works identically across legacy & sb_secret_ keys
+    const { data: callerProfile, error: callerProfileErr } = await callerClient
       .from('user_profiles')
       .select('id, role, is_active, full_name, email')
       .eq('id', callerAuth.user.id)
       .single();
+
+    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
 
     if (callerProfileErr || !callerProfile) {
       return jsonResponse(
