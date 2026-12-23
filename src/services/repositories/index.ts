@@ -2774,21 +2774,21 @@ export const userRepository = {
             merged.push(acc);
           };
 
-          // 1. Canonical Supabase Auth user_profiles
+          // 1. Canonical Supabase Auth user_profiles (always prefer real auth.users UUID `row.id`)
           profilesRes.data.forEach((row: Record<string, any>) => {
-            const canonicalId = row.legacy_id || row.id;
+            const canonicalId = String(row.id || row.legacy_id || '');
             const normUser = String(row.username || '').toLowerCase();
             const normEmail = String(row.email || '').toLowerCase();
             const localMatch =
               localByKey.get(`id:${canonicalId}`) ||
-              localByKey.get(`id:${row.id}`) ||
+              (row.legacy_id ? localByKey.get(`id:${row.legacy_id}`) : undefined) ||
               (normUser ? localByKey.get(`user:${normUser}`) : undefined) ||
               (normEmail ? localByKey.get(`email:${normEmail}`) : undefined);
 
             addUnique({
               id: canonicalId,
               username: row.username,
-              password: localMatch?.password,
+              password: undefined,
               namaLengkap: row.full_name,
               email: row.email,
               role: row.role as UserRole,
@@ -2830,6 +2830,16 @@ export const userRepository = {
             success: true,
             source: 'supabase',
             data: merged
+          };
+        }
+
+        if (profilesRes.error) {
+          console.warn('[userRepository.listUsers] Supabase read error:', profilesRes.error);
+          return {
+            success: false,
+            source: 'local_fallback',
+            error: formatSupabaseError(profilesRes.error, 'Gagal memuat daftar akun dari Supabase.'),
+            data: localUsers
           };
         }
       } catch (err) {

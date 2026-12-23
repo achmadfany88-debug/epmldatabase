@@ -565,9 +565,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isSavingUser, setIsSavingUser] = useState(false);
   const [userToastMessage, setUserToastMessage] = useState('');
   const [edgeFunctionNotice, setEdgeFunctionNotice] = useState('');
+  const [isSyncingUsers, setIsSyncingUsers] = useState(false);
 
   const isSupabaseUuid = (id?: string) =>
     Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id));
+
+  const handleSyncUsersFromSupabase = async (silent = false) => {
+    if (!isSupabaseConfigured()) return;
+    setIsSyncingUsers(true);
+    try {
+      const hasSession = await AuthService.hasActiveSupabaseSession();
+      if (!hasSession) {
+        if (!silent) {
+          setEdgeFunctionNotice(
+            'Sesi login Supabase Auth Anda belum aktif di browser ini. Silakan klik Keluar lalu masuk kembali menggunakan Email & Password Super Admin Supabase agar daftar akun tersinkron.'
+          );
+        }
+        return;
+      }
+
+      const res = await userRepository.listUsers();
+      if (res.success && Array.isArray(res.data)) {
+        onUpdateUserAccounts(res.data);
+        const authCount = res.data.filter(u => isSupabaseUuid(u.id)).length;
+        if (!silent) {
+          setEdgeFunctionNotice('');
+          setUserToastMessage(
+            `Sinkronisasi Supabase selesai: ${res.data.length} akun ditemukan (${authCount} terhubung ke Supabase Auth).`
+          );
+          setTimeout(() => setUserToastMessage(''), 4500);
+        }
+      } else if (!silent) {
+        setEdgeFunctionNotice(
+          res.error || 'Gagal membaca daftar akun dari tabel user_profiles Supabase.'
+        );
+      }
+    } catch (err) {
+      if (!silent) {
+        setEdgeFunctionNotice(
+          err instanceof Error
+            ? `Gagal sinkronisasi Supabase: ${err.message}`
+            : 'Gagal sinkronisasi daftar akun dari Supabase.'
+        );
+      }
+    } finally {
+      setIsSyncingUsers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'USERS' && isSupabaseConfigured()) {
+      void handleSyncUsersFromSupabase(true);
+    }
+  }, [activeTab]);
 
   // Backup & Restore State
   const [restoreMessage, setRestoreMessage] = useState('');
@@ -3324,6 +3374,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleSyncUsersFromSupabase(false)}
+                  disabled={isSyncingUsers}
+                  className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer shrink-0 transition-colors disabled:opacity-60"
+                  title="Tarik ulang daftar akun & status asli terbaru dari Supabase Auth"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingUsers ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingUsers ? 'Menyinkronkan...' : 'Sinkronkan Supabase'}</span>
+                </button>
 
                 <button
                   onClick={handleOpenCreateUserModal}

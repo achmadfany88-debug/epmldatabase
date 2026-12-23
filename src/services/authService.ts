@@ -92,7 +92,7 @@ export class AuthService {
       }
 
       return {
-        id: profile.legacy_id || profile.id,
+        id: profile.id || profile.legacy_id,
         username: profile.username,
         namaLengkap: profile.full_name,
         email: profile.email,
@@ -255,7 +255,7 @@ export class AuthService {
           }
 
           const profileUser: UserAccount = {
-            id: profile.legacy_id || profile.id,
+            id: profile.id || profile.legacy_id,
             username: profile.username,
             namaLengkap: profile.full_name,
             email: profile.email,

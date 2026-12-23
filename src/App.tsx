@@ -369,7 +369,9 @@ export default function App() {
       setJadwalKalender(StorageService.getJadwalKalender());
       setLandingConfig(prev => ({ ...prev, ...StorageService.getLandingConfig() }));
       setAuditLogs(StorageService.getAuditLogs());
-      setUserAccounts(StorageService.getUsers());
+      if (!isSupabaseConfigured()) {
+        setUserAccounts(StorageService.getUsers());
+      }
       setAnomalies(StorageService.detectAnomalies(latestBantuan));
     };
 
