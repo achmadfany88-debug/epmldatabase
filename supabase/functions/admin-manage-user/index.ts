@@ -218,14 +218,34 @@ Deno.serve(async (req: Request) => {
       .eq('id', callerAuth.user.id)
       .single();
 
-    if (
-      callerProfileErr ||
-      !callerProfile ||
-      !callerProfile.is_active ||
-      callerProfile.role !== 'Super Admin'
-    ) {
+    if (callerProfileErr || !callerProfile) {
       return jsonResponse(
-        { success: false, error: 'Hanya Super Admin aktif yang berwenang mengelola akun Supabase Auth.' },
+        {
+          success: false,
+          error: `Profil akun "${callerAuth.user.email || callerAuth.user.id}" belum ada di tabel public.user_profiles Supabase.`
+        },
+        403,
+        origin
+      );
+    }
+
+    if (!callerProfile.is_active) {
+      return jsonResponse(
+        {
+          success: false,
+          error: `Akun "${callerProfile.email}" berstatus non-aktif (is_active = false) di public.user_profiles Supabase.`
+        },
+        403,
+        origin
+      );
+    }
+
+    if (callerProfile.role !== 'Super Admin') {
+      return jsonResponse(
+        {
+          success: false,
+          error: `Akses ditolak: role "${callerProfile.email}" di public.user_profiles saat ini adalah "${callerProfile.role}", bukan "Super Admin".`
+        },
         403,
         origin
       );
