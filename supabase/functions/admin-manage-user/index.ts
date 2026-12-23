@@ -338,6 +338,9 @@ Deno.serve(async (req: Request) => {
       }
 
       // Create user in Supabase Auth (email_confirm: true so user can log in immediately)
+      let newAuthId: string | null = null;
+      let createdFreshAuthUser = false;
+
       const { data: createdAuth, error: createAuthErr } = await adminClient.auth.admin.createUser({
         email,
         password,
@@ -349,40 +352,93 @@ Deno.serve(async (req: Request) => {
         }
       });
 
-      if (createAuthErr || !createdAuth?.user) {
+      if (!createAuthErr && createdAuth?.user) {
+        newAuthId = createdAuth.user.id;
+        createdFreshAuthUser = true;
+      } else {
         const msg = createAuthErr?.message || 'Gagal mendaftarkan akun di Supabase Auth.';
-        const friendly = /already been registered|already exists/i.test(msg)
-          ? `Email "${email}" sudah terdaftar di Supabase Auth.`
-          : msg;
-        return jsonResponse({ success: false, error: friendly }, 400, origin);
+        if (/already been registered|already exists/i.test(msg)) {
+          // Recover orphaned auth.users row (exists in Auth without a user_profiles row)
+          const { data: listData } = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
+          const matchedAuth = listData?.users?.find(
+            u => String(u.email || '').toLowerCase() === email
+          );
+          if (matchedAuth?.id) {
+            await adminClient.auth.admin.updateUserById(matchedAuth.id, {
+              password,
+              email_confirm: true,
+              ban_duration: isActive ? 'none' : '876600h',
+              user_metadata: { full_name: fullName, username }
+            });
+            newAuthId = matchedAuth.id;
+          } else {
+            return jsonResponse(
+              { success: false, error: `Email "${email}" sudah terdaftar di Supabase Auth.` },
+              400,
+              origin
+            );
+          }
+        } else {
+          return jsonResponse({ success: false, error: msg }, 400, origin);
+        }
       }
 
-      const newAuthId = createdAuth.user.id;
+      if (!newAuthId) {
+        return jsonResponse(
+          { success: false, error: 'Gagal memperoleh ID akun dari Supabase Auth.' },
+          400,
+          origin
+        );
+      }
 
-      // Insert authoritative user_profiles row
-      const { data: insertedProfile, error: profileInsertErr } = await adminClient
+      const profilePayload = {
+        id: newAuthId,
+        username,
+        email,
+        full_name: fullName,
+        role,
+        allowed_menus: allowedMenus,
+        is_email_verified: isActive,
+        is_active: isActive
+      };
+
+      // Upsert authoritative user_profiles row (handles auth triggers / existing rows cleanly)
+      let { data: insertedProfile, error: profileInsertErr } = await adminClient
         .from('user_profiles')
-        .insert({
-          id: newAuthId,
-          username,
-          email,
-          full_name: fullName,
-          role,
-          allowed_menus: allowedMenus,
-          is_email_verified: isActive,
-          is_active: isActive
-        })
+        .upsert(profilePayload, { onConflict: 'id' })
         .select('id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
         .single();
 
+      // Fallback to callerClient (active Super Admin JWT permitted by RLS pol_user_profiles_insert)
       if (profileInsertErr || !insertedProfile) {
-        // Rollback auth user to keep database & auth strictly consistent
-        await adminClient.auth.admin.deleteUser(newAuthId);
+        const retryRes = await callerClient
+          .from('user_profiles')
+          .upsert(profilePayload, { onConflict: 'id' })
+          .select('id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
+          .single();
+        if (!retryRes.error && retryRes.data) {
+          insertedProfile = retryRes.data;
+          profileInsertErr = null;
+        } else if (retryRes.error) {
+          profileInsertErr = retryRes.error;
+        }
+      }
+
+      if (profileInsertErr || !insertedProfile) {
+        // Rollback newly created auth user only if we just created it in this call
+        if (createdFreshAuthUser) {
+          await adminClient.auth.admin.deleteUser(newAuthId);
+        }
+        const detailParts = [
+          profileInsertErr?.code ? `[${profileInsertErr.code}]` : '',
+          profileInsertErr?.message || '',
+          profileInsertErr?.details ? `(${profileInsertErr.details})` : ''
+        ].filter(Boolean);
         return jsonResponse(
           {
             success: false,
-            error: profileInsertErr?.message?.includes('username')
-              ? `Username "${username}" sudah dipakai.`
+            error: detailParts.length > 0
+              ? `Gagal menyimpan profil di user_profiles: ${detailParts.join(' ')}`
               : 'Gagal menyimpan profil pengguna di database Supabase.'
           },
           400,
@@ -534,24 +590,51 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const { data: updatedProfile, error: profileUpdateErr } = await adminClient
+      const updatePayload = {
+        username,
+        email,
+        full_name: fullName,
+        role,
+        allowed_menus: allowedMenus,
+        is_active: isActive,
+        is_email_verified: isActive
+      };
+
+      let { data: updatedProfile, error: profileUpdateErr } = await adminClient
         .from('user_profiles')
-        .update({
-          username,
-          email,
-          full_name: fullName,
-          role,
-          allowed_menus: allowedMenus,
-          is_active: isActive,
-          is_email_verified: isActive
-        })
+        .update(updatePayload)
         .eq('id', targetProfile.id)
         .select('id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
         .single();
 
       if (profileUpdateErr || !updatedProfile) {
+        const retryRes = await callerClient
+          .from('user_profiles')
+          .update(updatePayload)
+          .eq('id', targetProfile.id)
+          .select('id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
+          .single();
+        if (!retryRes.error && retryRes.data) {
+          updatedProfile = retryRes.data;
+          profileUpdateErr = null;
+        } else if (retryRes.error) {
+          profileUpdateErr = retryRes.error;
+        }
+      }
+
+      if (profileUpdateErr || !updatedProfile) {
+        const detailParts = [
+          profileUpdateErr?.code ? `[${profileUpdateErr.code}]` : '',
+          profileUpdateErr?.message || '',
+          profileUpdateErr?.details ? `(${profileUpdateErr.details})` : ''
+        ].filter(Boolean);
         return jsonResponse(
-          { success: false, error: 'Gagal memperbarui profil pengguna di database Supabase.' },
+          {
+            success: false,
+            error: detailParts.length > 0
+              ? `Gagal memperbarui profil di user_profiles: ${detailParts.join(' ')}`
+              : 'Gagal memperbarui profil pengguna di database Supabase.'
+          },
           400,
           origin
         );
