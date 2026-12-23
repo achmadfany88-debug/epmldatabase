@@ -559,6 +559,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [userFormError, setUserFormError] = useState('');
   const [visiblePasswordsMap, setVisiblePasswordsMap] = useState<Record<string, boolean>>({});
   const [detailAccessUser, setDetailAccessUser] = useState<UserAccount | null>(null);
+  const [userSearchQuery, setUserSearchQuery] = useState('');
 
   // Backup & Restore State
   const [restoreMessage, setRestoreMessage] = useState('');
@@ -1070,24 +1071,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
-    // Check duplicate username when creating a new user
-    const duplicate = userAccounts.find(
+    // Check duplicate username or email when creating/editing a user
+    const duplicateUsername = userAccounts.find(
       u => u.username.toLowerCase() === cleanUsername.toLowerCase() && u.id !== editingUserId
     );
-    if (duplicate) {
+    if (duplicateUsername) {
       setUserFormError(`Username "${cleanUsername}" sudah digunakan. Silakan pilih username lain.`);
       return;
     }
 
+    const duplicateEmail = userAccounts.find(
+      u => u.email && u.email.toLowerCase() === cleanEmail.toLowerCase() && u.id !== editingUserId
+    );
+    if (duplicateEmail) {
+      setUserFormError(`Email "${cleanEmail}" sudah terdaftar pada akun @${duplicateEmail.username}. Gunakan alamat email lain.`);
+      return;
+    }
+
     const existingUser = editingUserId ? userAccounts.find(u => u.id === editingUserId) : null;
+    const uniqueNewUserId = `USR-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
     const savedUser: UserAccount = {
-      id: existingUser ? existingUser.id : `USR-${Math.floor(100 + Math.random() * 900)}`,
+      id: existingUser ? existingUser.id : uniqueNewUserId,
       username: cleanUsername,
       password: cleanPassword,
       namaLengkap: cleanNama,
-      email: cleanEmail,
-      role: cleanUsername === 'Admin' ? 'Super Admin' : newRole,
+      email: cleanEmail.toLowerCase(),
+      role: cleanUsername === 'Admin' || cleanUsername.toLowerCase() === 'superadmin' ? 'Super Admin' : newRole,
       allowedMenus: [...newAllowedMenus],
       isEmailVerified: newIsAccountActive,
       twoFactorEnabled: false,
@@ -1115,7 +1125,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Delete User Account with Custom Confirmation Popup
   const handleDeleteUser = (userId: string) => {
     const targetUser = userAccounts.find(u => u.id === userId);
-    if (!targetUser || targetUser.username === 'Admin') return;
+    const uname = (targetUser?.username || '').toLowerCase();
+    if (!targetUser || uname === 'admin' || uname === 'superadmin' || targetUser.id === currentUser.id) return;
     setDeleteConfirmState({
       type: 'USER',
       id: userId,
@@ -3090,25 +3101,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* ========================================================= */}
         {/* TAB 5: MANAJEMEN PENGGUNA & HAK AKSES */}
         {/* ========================================================= */}
-        {activeTab === 'USERS' && (
+        {activeTab === 'USERS' && (() => {
+          const normalizedUserQuery = userSearchQuery.trim().toLowerCase();
+          const displayedUsers = normalizedUserQuery
+            ? userAccounts.filter(u =>
+                u.namaLengkap.toLowerCase().includes(normalizedUserQuery) ||
+                u.username.toLowerCase().includes(normalizedUserQuery) ||
+                (u.email || '').toLowerCase().includes(normalizedUserQuery) ||
+                u.role.toLowerCase().includes(normalizedUserQuery)
+              )
+            : userAccounts;
+
+          return (
           <div className="space-y-6 animate-in fade-in duration-150">
             <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Kelola Akun Pengguna & Hak Akses Menu Navigasi
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Kelola Akun Pengguna & Hak Akses Menu Navigasi
+                  </h3>
+                  <span className="text-[11px] font-mono font-bold text-blue-900 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 px-2 py-0.5 rounded-md">
+                    {userAccounts.length} Akun Terdaftar
+                  </span>
+                </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Buat akun baru beserta Username & Password agar langsung aktif. Pemilik akun hanya dapat mengakses menu navigasi yang dicentang oleh Admin.
+                  Buat akun baru beserta Username & Password sebanyak yang dibutuhkan. Pemilik akun hanya dapat mengakses menu navigasi yang dicentang oleh Admin.
                 </p>
               </div>
 
-              <button
-                onClick={handleOpenCreateUserModal}
-                className="px-4 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0 transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tambah Akun Baru</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {userAccounts.length > 3 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearchQuery}
+                      onChange={e => setUserSearchQuery(e.target.value)}
+                      placeholder="Cari akun..."
+                      className="pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-800 w-44 sm:w-52"
+                    />
+                  </div>
+                )}
+
+                <button
+                  onClick={handleOpenCreateUserModal}
+                  className="px-4 py-2.5 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0 transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tambah Akun Baru</span>
+                </button>
+              </div>
             </div>
 
             {/* Users Table */}
@@ -3125,7 +3167,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {userAccounts.map(user => {
+                  {displayedUsers.map(user => {
                     const userMenus =
                       user.username === 'Admin'
                         ? ALL_MENU_IDS
@@ -3296,7 +3338,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span>Edit Akses</span>
                             </button>
 
-                            {user.username !== 'Admin' && (
+                            {user.username.toLowerCase() !== 'admin' &&
+                              user.username.toLowerCase() !== 'superadmin' &&
+                              user.id !== currentUser.id && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteUser(user.id)}
@@ -3774,7 +3818,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ========================================================= */}
         {/* TAB 6: AUDIT LOG SISTEM & LOG MASUK */}

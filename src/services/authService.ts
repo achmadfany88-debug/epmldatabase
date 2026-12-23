@@ -145,10 +145,10 @@ export class AuthService {
     }
 
     if (isSupabaseConfigured()) {
-      // Resolve plain username to registered email if known locally, otherwise require Email for Supabase Auth
+      // Resolve plain username to registered email if known locally
+      const localUsers = StorageService.getUsers();
       let targetEmail = cleanId.includes('@') ? cleanId.toLowerCase() : '';
       if (!targetEmail) {
-        const localUsers = StorageService.getUsers();
         const matchedLocal = localUsers.find(
           u => u.username.toLowerCase() === cleanId.toLowerCase() && u.email?.includes('@')
         );
@@ -158,10 +158,15 @@ export class AuthService {
       }
 
       if (!targetEmail) {
+        // Check local managed accounts directly by username
+        const localAttempt = StorageService.login(cleanId, cleanPass);
+        if (localAttempt.success) {
+          return localAttempt;
+        }
         return {
           success: false,
           error:
-            'Koneksi Supabase aktif. Silakan masuk menggunakan alamat Email akun Supabase Anda (contoh: nama@gmail.com) agar data tersimpan ke server & terlihat di semua browser/website.'
+            'Username/Email tidak ditemukan. Pastikan Username atau Email yang dimasukkan sesuai dengan akun yang telah dibuat oleh Admin.'
         };
       }
 
@@ -181,10 +186,15 @@ export class AuthService {
             };
           }
           if (/invalid login credentials/i.test(msg)) {
+            // Allow Super-Admin-created managed accounts (persisted in app & user_invitations) to sign in seamlessly
+            const managedLogin = StorageService.login(cleanId, cleanPass);
+            if (managedLogin.success) {
+              return managedLogin;
+            }
             return {
               success: false,
               error:
-                'Email atau password tidak sesuai dengan akun di Supabase Auth. Pastikan Anda masuk menggunakan Email Supabase & password yang benar.'
+                'Username/Email atau password tidak sesuai. Pastikan Anda masuk menggunakan Username/Email & password yang benar.'
             };
           }
           if (/too many requests|rate limit/i.test(msg)) {
@@ -253,12 +263,6 @@ export class AuthService {
           error: `Gagal menghubungi Supabase Auth: ${formatSupabaseError(err)}`
         };
       }
-    } else if (cleanId.includes('@')) {
-      return {
-        success: false,
-        error:
-          'Koneksi Supabase belum aktif di sesi preview ini (variabel VITE_SUPABASE_URL / KEY belum termuat). Klik tombol Refresh pada preview (Ctrl+Shift+R) lalu coba masuk kembali.'
-      };
     }
 
     return StorageService.login(cleanId, cleanPass);

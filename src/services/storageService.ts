@@ -141,7 +141,19 @@ export class StorageService {
       }
     }
     if (payload.users !== undefined) {
-      safeWrite(STORAGE_KEYS.USERS, payload.users);
+      const existingUsers = this.getUsers();
+      const mergedUsers = payload.users.map(remoteUser => {
+        const prev = existingUsers.find(
+          eu =>
+            eu.id === remoteUser.id ||
+            (eu.username && remoteUser.username && eu.username.toLowerCase() === remoteUser.username.toLowerCase())
+        );
+        return {
+          ...remoteUser,
+          password: remoteUser.password || prev?.password
+        };
+      });
+      safeWrite(STORAGE_KEYS.USERS, mergedUsers);
     }
     if (payload.auditLogs !== undefined) {
       safeWrite(STORAGE_KEYS.AUDIT_LOGS, payload.auditLogs);
@@ -1313,7 +1325,8 @@ export class StorageService {
   static deleteUser(userId: string, actor = 'Admin'): boolean {
     const users = this.getUsers();
     const target = users.find(u => u.id === userId);
-    if (target?.username === 'Admin') return false; // Prevent removing primary admin
+    const uname = (target?.username || '').toLowerCase();
+    if (uname === 'admin' || uname === 'superadmin') return false; // Prevent removing primary admin
     const filtered = users.filter(u => u.id !== userId);
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
     this.logAudit({
@@ -1682,7 +1695,9 @@ export class StorageService {
     const cleanPass = pass.trim();
 
     const foundUser = users.find(
-      u => u.username.toLowerCase() === cleanUsername.toLowerCase()
+      u =>
+        u.username.toLowerCase() === cleanUsername.toLowerCase() ||
+        (u.email && u.email.toLowerCase() === cleanUsername.toLowerCase())
     );
 
     if (!foundUser) {

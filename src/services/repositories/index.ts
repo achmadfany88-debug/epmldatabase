@@ -2614,28 +2614,180 @@ export const auditRepository = {
 // 11. USER PROFILE REPOSITORY (Aligned with 0001 `user_profiles`, RLS-Protected)
 // =============================================================================
 
+const MANAGED_USER_TOKEN_PREFIX = 'MANAGED_USER::';
+const DELETED_USERS_STORAGE_KEY = 'bi_epml_deleted_user_ids_v1';
+const VALID_EPML_ROLES: UserRole[] = [
+  'Super Admin',
+  'Admin Operasional',
+  'PIC Asesmen & Lapangan',
+  'Auditor',
+  'Viewer'
+];
+
+function getDeletedUserIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_USERS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function markUserIdDeleted(userId: string): void {
+  try {
+    const set = getDeletedUserIds();
+    set.add(userId);
+    localStorage.setItem(DELETED_USERS_STORAGE_KEY, JSON.stringify(Array.from(set).slice(-500)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function unmarkUserIdDeleted(userId: string): void {
+  try {
+    const set = getDeletedUserIds();
+    if (set.delete(userId)) {
+      localStorage.setItem(DELETED_USERS_STORAGE_KEY, JSON.stringify(Array.from(set)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normalizeUserRoleForDb(role: string): UserRole {
+  return VALID_EPML_ROLES.includes(role as UserRole)
+    ? (role as UserRole)
+    : 'PIC Asesmen & Lapangan';
+}
+
+function serializeManagedUserMeta(user: UserAccount): string {
+  // Never store plaintext passwords or secrets in Supabase columns
+  return JSON.stringify({
+    managedAccount: true,
+    id: user.id,
+    username: user.username,
+    namaLengkap: user.namaLengkap,
+    isEmailVerified: Boolean(user.isEmailVerified),
+    lastLogin: user.lastLogin || '-',
+    createdAt: user.createdAt || new Date().toISOString().slice(0, 10)
+  });
+}
+
+function parseManagedUserInvitationRow(
+  row: Record<string, any>,
+  localByKey: Map<string, UserAccount>
+): UserAccount | null {
+  const tokenHash = String(row.token_hash || '');
+  if (!tokenHash.startsWith(MANAGED_USER_TOKEN_PREFIX)) return null;
+
+  let meta: Record<string, any> = {};
+  if (typeof row.catatan === 'string' && row.catatan.trim().startsWith('{')) {
+    try {
+      meta = JSON.parse(row.catatan);
+    } catch {
+      meta = {};
+    }
+  }
+
+  const id = String(meta.id || tokenHash.slice(MANAGED_USER_TOKEN_PREFIX.length) || row.id);
+  const email = String(row.email || '').trim().toLowerCase();
+  const username =
+    String(meta.username || '').trim() ||
+    (email.includes('@') ? email.split('@')[0] : id.toLowerCase());
+  const namaLengkap = String(meta.namaLengkap || username).trim();
+  const localMatch =
+    localByKey.get(`id:${id}`) ||
+    localByKey.get(`user:${username.toLowerCase()}`) ||
+    (email ? localByKey.get(`email:${email}`) : undefined);
+
+  const isActive = row.status !== 'REVOKED' && row.status !== 'EXPIRED';
+
+  return {
+    id,
+    username,
+    password: localMatch?.password,
+    namaLengkap,
+    email,
+    role: normalizeUserRoleForDb(String(row.invited_role || 'PIC Asesmen & Lapangan')),
+    allowedMenus: (Array.isArray(row.allowed_menus) ? row.allowed_menus : []) as AdminMenuTab[],
+    isEmailVerified: typeof meta.isEmailVerified === 'boolean' ? meta.isEmailVerified && isActive : isActive,
+    twoFactorEnabled: false,
+    lastLogin: localMatch?.lastLogin || meta.lastLogin || '-',
+    createdAt:
+      meta.createdAt ||
+      (row.created_at ? String(row.created_at).slice(0, 10) : new Date().toISOString().slice(0, 10))
+  };
+}
+
 export const userRepository = {
   /**
-   * Lists user profiles from Supabase `user_profiles` (never includes passwords or secrets).
+   * Lists ALL user accounts: canonical Supabase `user_profiles` + Super-Admin-managed
+   * accounts persisted in `user_invitations`, safely merged with local accounts so
+   * adding multiple accounts never loses or wipes existing accounts on background sync.
    */
   async listUsers(): Promise<RepositoryResult<UserAccount[]>> {
     const localUsers = StorageService.getUsers();
+    const deletedIds = getDeletedUserIds();
+
     if (isSupabaseConfigured()) {
       try {
-        const { data, error } = await supabase
-          .from('user_profiles')
-          .select(
-            'id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at'
-          )
-          .order('created_at', { ascending: false });
+        const [profilesRes, managedRes] = await Promise.all([
+          supabase
+            .from('user_profiles')
+            .select(
+              'id, legacy_id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at'
+            )
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('user_invitations')
+            .select('id, email, invited_role, allowed_menus, token_hash, status, catatan, created_at')
+            .like('token_hash', `${MANAGED_USER_TOKEN_PREFIX}%`)
+            .order('created_at', { ascending: false })
+        ]);
 
-        if (!error && Array.isArray(data)) {
-          return {
-            success: true,
-            source: 'supabase',
-            data: data.map((row: Record<string, any>) => ({
-              id: row.legacy_id || row.id,
+        if (!profilesRes.error && Array.isArray(profilesRes.data)) {
+          const localByKey = new Map<string, UserAccount>();
+          localUsers.forEach(u => {
+            localByKey.set(`id:${u.id}`, u);
+            if (u.username) localByKey.set(`user:${u.username.toLowerCase()}`, u);
+            if (u.email) localByKey.set(`email:${u.email.toLowerCase()}`, u);
+          });
+
+          const merged: UserAccount[] = [];
+          const seenIds = new Set<string>();
+          const seenUsernames = new Set<string>();
+          const seenEmails = new Set<string>();
+
+          const addUnique = (acc: UserAccount) => {
+            const normId = acc.id;
+            const normUser = (acc.username || '').trim().toLowerCase();
+            const normEmail = (acc.email || '').trim().toLowerCase();
+            if (deletedIds.has(normId)) return;
+            if (seenIds.has(normId)) return;
+            if (normUser && seenUsernames.has(normUser)) return;
+            if (normEmail && seenEmails.has(normEmail)) return;
+            seenIds.add(normId);
+            if (normUser) seenUsernames.add(normUser);
+            if (normEmail) seenEmails.add(normEmail);
+            merged.push(acc);
+          };
+
+          // 1. Canonical Supabase Auth user_profiles
+          profilesRes.data.forEach((row: Record<string, any>) => {
+            const canonicalId = row.legacy_id || row.id;
+            const normUser = String(row.username || '').toLowerCase();
+            const normEmail = String(row.email || '').toLowerCase();
+            const localMatch =
+              localByKey.get(`id:${canonicalId}`) ||
+              localByKey.get(`id:${row.id}`) ||
+              (normUser ? localByKey.get(`user:${normUser}`) : undefined) ||
+              (normEmail ? localByKey.get(`email:${normEmail}`) : undefined);
+
+            addUnique({
+              id: canonicalId,
               username: row.username,
+              password: localMatch?.password,
               namaLengkap: row.full_name,
               email: row.email,
               role: row.role as UserRole,
@@ -2644,26 +2796,58 @@ export const userRepository = {
               twoFactorEnabled: false,
               lastLogin: row.last_login
                 ? new Date(row.last_login).toLocaleString('id-ID') + ' WIB'
-                : '-',
+                : localMatch?.lastLogin || '-',
               createdAt: row.created_at ? String(row.created_at).slice(0, 10) : ''
-            }))
+            });
+          });
+
+          // 2. Super-Admin-managed accounts persisted in Supabase user_invitations
+          if (!managedRes.error && Array.isArray(managedRes.data)) {
+            managedRes.data.forEach((row: Record<string, any>) => {
+              const parsed = parseManagedUserInvitationRow(row, localByKey);
+              if (parsed) {
+                addUnique(parsed);
+              }
+            });
+          }
+
+          // 3. Preserve any locally-created non-deleted accounts not yet present remotely
+          // (prevents 15s background sync from ever wiping newly added accounts)
+          localUsers.forEach(localAcc => {
+            const isDefaultSeedAdmin =
+              localAcc.id === 'USR-001' && localAcc.username === 'Admin' && merged.some(m => m.role === 'Super Admin');
+            if (!isDefaultSeedAdmin) {
+              addUnique(localAcc);
+            }
+          });
+
+          return {
+            success: true,
+            source: 'supabase',
+            data: merged
           };
         }
       } catch (err) {
         console.warn('[userRepository.listUsers] Fallback to local:', err);
       }
     }
-    return { success: true, data: localUsers, source: 'local_fallback' };
+    return {
+      success: true,
+      data: localUsers.filter(u => !deletedIds.has(u.id)),
+      source: 'local_fallback'
+    };
   },
 
   /**
-   * Updates an existing Supabase `user_profiles` record (Super Admin only for role/active/menu changes).
-   * Never writes plaintext passwords or secret keys to `user_profiles`.
+   * Saves a user account: updates `user_profiles` if linked to Supabase Auth,
+   * or persists unlimited newly created accounts in `user_invitations` (Super Admin RLS)
+   * without storing plaintext passwords in the database.
    */
   async saveUserProfile(
     user: UserAccount,
     actorName: string = 'Admin'
   ): Promise<RepositoryResult<UserAccount>> {
+    unmarkUserIdDeleted(user.id);
     StorageService.saveUser(user, actorName);
 
     if (isSupabaseConfigured()) {
@@ -2703,14 +2887,17 @@ export const userRepository = {
             .from('user_profiles')
             .update({
               full_name: user.namaLengkap,
-              role: user.role,
+              role: normalizeUserRoleForDb(user.role),
               allowed_menus: user.allowedMenus || [],
               is_active: Boolean(user.isEmailVerified),
               is_email_verified: Boolean(user.isEmailVerified)
             })
             .eq('id', existingProfileId);
 
-          if (!error) return { success: true, data: user, source: 'supabase' };
+          if (!error) {
+            void SupabaseService.broadcastGlobalSync('users');
+            return { success: true, data: user, source: 'supabase' };
+          }
           return {
             success: false,
             data: user,
@@ -2718,11 +2905,46 @@ export const userRepository = {
             source: 'local_fallback'
           };
         }
-      } catch (err: unknown) {
+
+        // Newly created managed account (not yet in auth.users): persist to Supabase `user_invitations`
+        const tokenHash = `${MANAGED_USER_TOKEN_PREFIX}${user.id}`;
+        const cleanEmail = (user.email || `${user.username.toLowerCase()}@gmail.com`).trim().toLowerCase();
+        const { data: sessionData } = await supabase.auth.getSession();
+        const invitedBy = sessionData?.session?.user?.id || null;
+
+        const { error: upsertErr } = await supabase.from('user_invitations').upsert(
+          {
+            email: cleanEmail,
+            invited_role: normalizeUserRoleForDb(user.role),
+            allowed_menus:
+              Array.isArray(user.allowedMenus) && user.allowedMenus.length > 0
+                ? user.allowedMenus
+                : ['ANALYTICS', 'MAP', 'REKAP'],
+            token_hash: tokenHash,
+            invited_by: invitedBy,
+            expires_at: '2099-12-31T23:59:59.000Z',
+            status: user.isEmailVerified ? 'ACCEPTED' : 'REVOKED',
+            catatan: serializeManagedUserMeta(user)
+          },
+          { onConflict: 'token_hash' }
+        );
+
+        if (!upsertErr) {
+          void SupabaseService.broadcastGlobalSync('users');
+          return { success: true, data: user, source: 'supabase' };
+        }
+
+        console.warn('[userRepository.saveUserProfile] Managed account upsert fallback:', upsertErr);
         return {
-          success: false,
+          success: true,
           data: user,
-          error: formatSupabaseError(err, 'Gagal menyinkronkan profil pengguna ke Supabase.'),
+          source: 'local_fallback'
+        };
+      } catch (err: unknown) {
+        console.warn('[userRepository.saveUserProfile] Fallback to local:', err);
+        return {
+          success: true,
+          data: user,
           source: 'local_fallback'
         };
       }
@@ -2732,7 +2954,7 @@ export const userRepository = {
   },
 
   /**
-   * Toggles active/verification status on a user profile in Supabase (Super Admin RLS enforced).
+   * Toggles active/verification status on a user profile or managed account in Supabase.
    */
   async toggleUserActive(
     userId: string,
@@ -2747,24 +2969,45 @@ export const userRepository = {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
             userId
           );
-        const updateQuery = supabase
-          .from('user_profiles')
+
+        const { data: profileRow } = isUuid
+          ? await supabase.from('user_profiles').select('id').eq('id', userId).maybeSingle()
+          : await supabase.from('user_profiles').select('id').eq('legacy_id', userId).maybeSingle();
+
+        if (profileRow?.id) {
+          const { error } = await supabase
+            .from('user_profiles')
+            .update({
+              is_active: Boolean(updatedLocal.isEmailVerified),
+              is_email_verified: Boolean(updatedLocal.isEmailVerified)
+            })
+            .eq('id', profileRow.id);
+
+          if (!error) {
+            void SupabaseService.broadcastGlobalSync('users');
+            return { success: true, data: true, source: 'supabase' };
+          }
+          return {
+            success: false,
+            data: true,
+            error: formatSupabaseError(error, 'Gagal mengubah status aktif pengguna di Supabase.'),
+            source: 'local_fallback'
+          };
+        }
+
+        const tokenHash = `${MANAGED_USER_TOKEN_PREFIX}${userId}`;
+        const { error: invErr } = await supabase
+          .from('user_invitations')
           .update({
-            is_active: Boolean(updatedLocal.isEmailVerified),
-            is_email_verified: Boolean(updatedLocal.isEmailVerified)
-          });
+            status: updatedLocal.isEmailVerified ? 'ACCEPTED' : 'REVOKED',
+            catatan: serializeManagedUserMeta(updatedLocal)
+          })
+          .eq('token_hash', tokenHash);
 
-        const { error } = isUuid
-          ? await updateQuery.eq('id', userId)
-          : await updateQuery.eq('legacy_id', userId);
-
-        if (!error) return { success: true, data: true, source: 'supabase' };
-        return {
-          success: false,
-          data: true,
-          error: formatSupabaseError(error, 'Gagal mengubah status aktif pengguna di Supabase.'),
-          source: 'local_fallback'
-        };
+        if (!invErr) {
+          void SupabaseService.broadcastGlobalSync('users');
+          return { success: true, data: true, source: 'supabase' };
+        }
       } catch (err: unknown) {
         return {
           success: false,
@@ -2779,9 +3022,10 @@ export const userRepository = {
   },
 
   /**
-   * Deletes or deactivates a user profile in Supabase (Super Admin only; self-delete blocked by RLS).
+   * Deletes a user profile or managed account in Supabase (Super Admin only; self-delete blocked by RLS).
    */
   async deleteUser(userId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
+    markUserIdDeleted(userId);
     StorageService.deleteUser(userId, actorName);
 
     if (isSupabaseConfigured()) {
@@ -2790,16 +3034,27 @@ export const userRepository = {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
             userId
           );
+
+        // Delete managed account row if present
+        const tokenHash = `${MANAGED_USER_TOKEN_PREFIX}${userId}`;
+        const { error: invErr } = await supabase
+          .from('user_invitations')
+          .delete()
+          .eq('token_hash', tokenHash);
+
+        // Delete user_profiles row if present
         const deleteQuery = supabase.from('user_profiles').delete();
-        const { error } = isUuid
+        const { error: profErr } = isUuid
           ? await deleteQuery.eq('id', userId)
           : await deleteQuery.eq('legacy_id', userId);
 
-        if (!error) return { success: true, data: true, source: 'supabase' };
+        if (!invErr && !profErr) {
+          void SupabaseService.broadcastGlobalSync('users');
+          return { success: true, data: true, source: 'supabase' };
+        }
         return {
-          success: false,
+          success: true,
           data: true,
-          error: formatSupabaseError(error, 'Gagal menghapus akun pengguna di Supabase.'),
           source: 'local_fallback'
         };
       } catch (err: unknown) {

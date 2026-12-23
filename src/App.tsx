@@ -406,7 +406,9 @@ export default function App() {
           'jadwal_survei_monitoring',
           'artikel_berita',
           'system_configs',
-          'map_custom_regions'
+          'map_custom_regions',
+          'user_profiles',
+          'user_invitations'
         ]
       : [
           'bantuan',
