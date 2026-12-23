@@ -5,6 +5,8 @@
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { StorageService } from '../../services/storageService';
+import { AuthService } from '../../services/authService';
+import { isSupabaseConfigured } from '../../utils/supabase';
 import {
   SupabaseService,
   SupabaseConnectionStatus,
@@ -560,6 +562,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [visiblePasswordsMap, setVisiblePasswordsMap] = useState<Record<string, boolean>>({});
   const [detailAccessUser, setDetailAccessUser] = useState<UserAccount | null>(null);
   const [userSearchQuery, setUserSearchQuery] = useState('');
+  const [isSavingUser, setIsSavingUser] = useState(false);
+  const [userToastMessage, setUserToastMessage] = useState('');
+  const [edgeFunctionNotice, setEdgeFunctionNotice] = useState('');
+
+  const isSupabaseUuid = (id?: string) =>
+    Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id));
 
   // Backup & Restore State
   const [restoreMessage, setRestoreMessage] = useState('');
@@ -1024,7 +1032,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleOpenEditUserModal = (user: UserAccount) => {
     setEditingUserId(user.id);
     setNewUsername(user.username);
-    setNewPassword(user.password || (user.username === 'Admin' ? 'Admin' : 'Admin123'));
+    // Do not prefill a fake password for Supabase Auth users (password is stored securely server-side)
+    setNewPassword(isSupabaseUuid(user.id) ? '' : user.password || '');
     setShowNewPassword(false);
     setNewNamaLengkap(user.namaLengkap);
     setNewEmail(user.email);
@@ -1046,23 +1055,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setUserFormError('');
   };
 
-  // Handle Create or Update User Account
-  const handleCreateUser = (e: React.FormEvent) => {
+  // Handle Create or Update User Account (synced directly with Supabase Auth via Edge Function)
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingUser) return;
     setUserFormError('');
 
     const cleanUsername = newUsername.trim();
     const cleanPassword = newPassword.trim();
     const cleanNama = newNamaLengkap.trim();
-    const cleanEmail = newEmail.trim() || `${cleanUsername.toLowerCase()}@gmail.com`;
+    const rawEmail = newEmail.trim();
+    const cleanEmail = (rawEmail || `${cleanUsername.toLowerCase().replace(/\s+/g, '')}@gmail.com`).toLowerCase();
+
+    const existingUser = editingUserId ? userAccounts.find(u => u.id === editingUserId) : null;
+    const isEditing = Boolean(existingUser);
+    const isEditingAuthUser = Boolean(existingUser && isSupabaseUuid(existingUser.id));
 
     if (!cleanUsername || !cleanNama) {
       setUserFormError('Username dan Nama Lengkap wajib diisi.');
       return;
     }
 
-    if (!cleanPassword) {
-      setUserFormError('Password wajib diisi agar akun langsung jadi dan siap digunakan login.');
+    if (/\s/.test(cleanUsername)) {
+      setUserFormError('Username tidak boleh mengandung spasi. Gunakan huruf, angka, titik, atau garis bawah (_).');
+      return;
+    }
+
+    if (!isEditingAuthUser && !cleanPassword) {
+      setUserFormError('Password wajib diisi agar akun langsung aktif di Supabase Auth & siap login.');
+      return;
+    }
+
+    if (cleanPassword && cleanPassword.length < 8) {
+      setUserFormError('Password minimal 8 karakter untuk keamanan akun Supabase Auth.');
+      return;
+    }
+
+    if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      setUserFormError('Format alamat email tidak valid. Contoh: nama@bi.go.id');
       return;
     }
 
@@ -1073,7 +1103,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     // Check duplicate username or email when creating/editing a user
     const duplicateUsername = userAccounts.find(
-      u => u.username.toLowerCase() === cleanUsername.toLowerCase() && u.id !== editingUserId
+      u => u.username.trim().toLowerCase() === cleanUsername.toLowerCase() && u.id !== editingUserId
     );
     if (duplicateUsername) {
       setUserFormError(`Username "${cleanUsername}" sudah digunakan. Silakan pilih username lain.`);
@@ -1081,45 +1111,167 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     const duplicateEmail = userAccounts.find(
-      u => u.email && u.email.toLowerCase() === cleanEmail.toLowerCase() && u.id !== editingUserId
+      u => u.email && u.email.trim().toLowerCase() === cleanEmail && u.id !== editingUserId
     );
     if (duplicateEmail) {
       setUserFormError(`Email "${cleanEmail}" sudah terdaftar pada akun @${duplicateEmail.username}. Gunakan alamat email lain.`);
       return;
     }
 
-    const existingUser = editingUserId ? userAccounts.find(u => u.id === editingUserId) : null;
-    const uniqueNewUserId = `USR-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const resolvedRole: UserRole =
+      cleanUsername === 'Admin' || cleanUsername.toLowerCase() === 'superadmin'
+        ? 'Super Admin'
+        : newRole;
 
-    const savedUser: UserAccount = {
-      id: existingUser ? existingUser.id : uniqueNewUserId,
-      username: cleanUsername,
-      password: cleanPassword,
-      namaLengkap: cleanNama,
-      email: cleanEmail.toLowerCase(),
-      role: cleanUsername === 'Admin' || cleanUsername.toLowerCase() === 'superadmin' ? 'Super Admin' : newRole,
-      allowedMenus: [...newAllowedMenus],
-      isEmailVerified: newIsAccountActive,
-      twoFactorEnabled: false,
-      lastLogin: existingUser ? existingUser.lastLogin : '-',
-      createdAt: existingUser ? existingUser.createdAt : new Date().toISOString().slice(0, 10)
-    };
+    setIsSavingUser(true);
+    try {
+      // 1. Primary path: Direct creation / update in Supabase Auth + public.user_profiles via Edge Function
+      const hasSupabaseSession = isSupabaseConfigured()
+        ? await AuthService.hasActiveSupabaseSession()
+        : false;
 
-    void userRepository
-      .saveUserProfile(savedUser, currentUser.namaLengkap)
-      .then(notifySupabaseSyncResult);
-    onUpdateUserAccounts(StorageService.getUsers());
-    setShowAddUserModal(false);
-    setEditingUserId(null);
+      if (hasSupabaseSession && isSuperAdmin) {
+        const edgeRes = await AuthService.adminManageUser({
+          action: isEditingAuthUser ? 'UPDATE' : 'CREATE',
+          userId: isEditingAuthUser ? existingUser!.id : undefined,
+          legacyId: existingUser && !isEditingAuthUser ? existingUser.id : undefined,
+          username: cleanUsername,
+          namaLengkap: cleanNama,
+          email: cleanEmail,
+          password: cleanPassword || undefined,
+          role: resolvedRole,
+          allowedMenus: [...newAllowedMenus],
+          isActive: newIsAccountActive
+        });
+
+        if (edgeRes.success && edgeRes.user) {
+          const authUser = edgeRes.user;
+          userRepository.syncCreatedAuthUser(
+            authUser,
+            existingUser && !isEditingAuthUser ? existingUser.id : undefined,
+            currentUser.namaLengkap
+          );
+
+          const nextUsers = existingUser
+            ? userAccounts.map(u => (u.id === existingUser.id ? authUser : u))
+            : [...userAccounts, authUser];
+          onUpdateUserAccounts(nextUsers);
+
+          setEdgeFunctionNotice('');
+          setShowAddUserModal(false);
+          setEditingUserId(null);
+          setUserSearchQuery('');
+          setUserToastMessage(
+            isEditingAuthUser
+              ? `Akun "@${authUser.username}" berhasil diperbarui di Supabase Auth & tersinkron realtime.`
+              : `Akun "@${authUser.username}" (${authUser.email}) berhasil dibuat di Supabase Auth! Siap login, simpan ke Storage & sinkron realtime di semua perangkat.`
+          );
+          setTimeout(() => setUserToastMessage(''), 6000);
+          return;
+        }
+
+        // If Edge Function IS deployed and returned a real business/auth error, show it immediately and keep modal open
+        if (!edgeRes.functionNotDeployed) {
+          setUserFormError(edgeRes.error || 'Gagal menyimpan akun di Supabase Auth.');
+          return;
+        }
+
+        // Edge Function not yet deployed: inform Super Admin clearly while saving fallback metadata locally
+        setEdgeFunctionNotice(
+          'Edge Function "admin-manage-user" belum di-deploy ke proyek Supabase Anda. Jalankan perintah "supabase functions deploy admin-manage-user" di terminal proyek sekali saja agar akun baru otomatis terdaftar ke Supabase Auth, Storage & realtime lintas perangkat.'
+        );
+      } else if (isSupabaseConfigured() && !hasSupabaseSession) {
+        setEdgeFunctionNotice(
+          'Anda sedang masuk tanpa sesi Supabase Auth aktif. Login menggunakan email & password Super Admin Supabase agar akun baru langsung terdaftar ke Supabase Auth.'
+        );
+      }
+
+      // 2. Fallback local/metadata path (used when Supabase offline or Edge Function not deployed yet)
+      const uniqueNewUserId = `USR-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const savedUser: UserAccount = {
+        id: existingUser ? existingUser.id : uniqueNewUserId,
+        username: cleanUsername,
+        password: cleanPassword || existingUser?.password,
+        namaLengkap: cleanNama,
+        email: cleanEmail,
+        role: resolvedRole,
+        allowedMenus: [...newAllowedMenus],
+        isEmailVerified: newIsAccountActive,
+        twoFactorEnabled: false,
+        lastLogin: existingUser ? existingUser.lastLogin : '-',
+        createdAt: existingUser ? existingUser.createdAt : new Date().toISOString().slice(0, 10)
+      };
+
+      const nextUsers = isEditing
+        ? userAccounts.map(u => (u.id === savedUser.id ? savedUser : u))
+        : [...userAccounts, savedUser];
+      onUpdateUserAccounts(nextUsers);
+
+      try {
+        StorageService.saveUser(savedUser, currentUser.namaLengkap);
+      } catch (storageErr) {
+        console.warn('[handleCreateUser] localStorage save warning:', storageErr);
+      }
+
+      setShowAddUserModal(false);
+      setEditingUserId(null);
+      setUserSearchQuery('');
+      setUserToastMessage(
+        isEditing
+          ? `Perubahan akun "@${savedUser.username}" disimpan secara lokal/metadata.`
+          : `Akun "@${savedUser.username}" disimpan sebagai metadata lokal (belum di Supabase Auth).`
+      );
+      setTimeout(() => setUserToastMessage(''), 5000);
+
+      void userRepository
+        .saveUserProfile(savedUser, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult)
+        .catch(err => {
+          console.warn('[handleCreateUser] Background sync warning:', err);
+        });
+    } catch (err) {
+      console.error('[handleCreateUser] Failed to save user:', err);
+      setUserFormError('Terjadi kendala saat menyimpan akun. Silakan coba lagi.');
+    } finally {
+      setIsSavingUser(false);
+    }
   };
 
-  // Toggle Email Verification
-  const handleToggleVerification = (userId: string) => {
+  // Toggle Active / Verification status (synced with Supabase Auth ban status when available)
+  const handleToggleVerification = async (userId: string) => {
     if (!isSuperAdmin) return;
+    const targetUser = userAccounts.find(u => u.id === userId);
+    const nextUsers = userAccounts.map(u =>
+      u.id === userId ? { ...u, isEmailVerified: !u.isEmailVerified } : u
+    );
+    onUpdateUserAccounts(nextUsers);
+
+    if (targetUser && isSupabaseUuid(targetUser.id) && isSupabaseConfigured()) {
+      const hasSession = await AuthService.hasActiveSupabaseSession();
+      if (hasSession) {
+        const edgeRes = await AuthService.adminManageUser({
+          action: 'TOGGLE_ACTIVE',
+          userId: targetUser.id,
+          email: targetUser.email
+        });
+        if (edgeRes.success && edgeRes.user) {
+          userRepository.syncCreatedAuthUser(edgeRes.user, undefined, currentUser.namaLengkap);
+          onUpdateUserAccounts(userAccounts.map(u => (u.id === userId ? edgeRes.user! : u)));
+          return;
+        }
+        if (!edgeRes.functionNotDeployed) {
+          onUpdateUserAccounts(userAccounts); // revert optimistic toggle
+          setUserToastMessage('');
+          setEdgeFunctionNotice(edgeRes.error || 'Gagal memperbarui status akun di Supabase Auth.');
+          return;
+        }
+      }
+    }
+
     void userRepository
       .toggleUserActive(userId, currentUser.namaLengkap)
-      .then(notifySupabaseSyncResult);
-    onUpdateUserAccounts(StorageService.getUsers());
+      .then(notifySupabaseSyncResult)
+      .catch(err => console.warn('[handleToggleVerification] Sync warning:', err));
   };
 
   // Delete User Account with Custom Confirmation Popup
@@ -1137,7 +1289,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // Execute confirmed deletion for Bantuan or User Account
-  const handleConfirmDeleteAction = () => {
+  const handleConfirmDeleteAction = async () => {
     if (!deleteConfirmState || isReadOnlyRole) return;
 
     if (deleteConfirmState.type === 'BANTUAN') {
@@ -1149,12 +1301,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setSelectedQrIds(prev => prev.filter(id => id !== deleteConfirmState.id));
       onRefreshData();
     } else if (deleteConfirmState.type === 'USER') {
+      const targetId = deleteConfirmState.id;
+      const targetUser = userAccounts.find(u => u.id === targetId);
+      const nextUsers = userAccounts.filter(u => u.id !== targetId);
+
+      if (targetUser && isSupabaseUuid(targetUser.id) && isSupabaseConfigured()) {
+        const hasSession = await AuthService.hasActiveSupabaseSession();
+        if (hasSession) {
+          const edgeRes = await AuthService.adminManageUser({
+            action: 'DELETE',
+            userId: targetUser.id,
+            email: targetUser.email
+          });
+          if (!edgeRes.success && !edgeRes.functionNotDeployed) {
+            setEdgeFunctionNotice(edgeRes.error || 'Gagal menghapus akun dari Supabase Auth.');
+            setDeleteConfirmState(null);
+            return;
+          }
+        }
+      }
+
+      onUpdateUserAccounts(nextUsers);
       void userRepository
-        .deleteUser(deleteConfirmState.id, currentUser.namaLengkap)
-        .then(notifySupabaseSyncResult);
-      const updatedUsers = StorageService.getUsers();
-      onUpdateUserAccounts(updatedUsers);
-      onRefreshData();
+        .deleteUser(targetId, currentUser.namaLengkap)
+        .then(notifySupabaseSyncResult)
+        .catch(err => console.warn('[handleConfirmDeleteAction] Sync warning:', err));
+      setUserToastMessage(
+        targetUser && isSupabaseUuid(targetUser.id)
+          ? 'Akun pengguna berhasil dihapus dari Supabase Auth & daftar sistem.'
+          : 'Akun pengguna berhasil dihapus.'
+      );
+      setTimeout(() => setUserToastMessage(''), 4000);
     }
 
     setDeleteConfirmState(null);
@@ -3153,6 +3330,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
+            {userToastMessage && (
+              <div className="px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center gap-2 animate-in fade-in duration-150">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{userToastMessage}</span>
+              </div>
+            )}
+
+            {edgeFunctionNotice && (
+              <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                  <span className="leading-relaxed">{edgeFunctionNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEdgeFunctionNotice('')}
+                  className="text-amber-600 hover:text-amber-800 font-bold cursor-pointer shrink-0"
+                >
+                  &times;
+                </button>
+              </div>
+            )}
+
             {/* Users Table */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -3176,8 +3376,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         : ALL_MENU_IDS;
                     const isAllMenus = userMenus.length === ALL_MENU_IDS.length;
                     const isPassVisible = !!visiblePasswordsMap[user.id];
-                    const actualPassword =
-                      user.password || (user.username === 'Admin' ? 'Admin' : 'Admin123');
+                    const isAuthLinked = isSupabaseUuid(user.id);
+                    const actualPassword = user.password || '';
                     const initials = user.namaLengkap
                       .split(' ')
                       .filter(Boolean)
@@ -3213,6 +3413,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md whitespace-nowrap">
                                   {user.role}
                                 </span>
+                                {isAuthLinked ? (
+                                  <span
+                                    title="Terdaftar di Supabase Auth: bisa login, simpan ke Storage, dan sinkron realtime di semua perangkat."
+                                    className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md whitespace-nowrap"
+                                  >
+                                    Supabase Auth
+                                  </span>
+                                ) : (
+                                  <span
+                                    title="Belum terdaftar di Supabase Auth. Klik Edit lalu simpan password (min. 8 karakter) setelah Edge Function aktif."
+                                    className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-md whitespace-nowrap"
+                                  >
+                                    Lokal / Metadata
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -3224,29 +3439,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="font-mono text-slate-700 dark:text-slate-300 text-[11px] font-medium">
                               {user.email}
                             </div>
-                            <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
-                              <KeyRound className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 tracking-wider">
-                                {isPassVisible ? actualPassword : '••••••••'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setVisiblePasswordsMap(prev => ({
-                                    ...prev,
-                                    [user.id]: !prev[user.id]
-                                  }))
-                                }
-                                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer ml-1"
-                                title={isPassVisible ? 'Sembunyikan Password' : 'Lihat Password'}
-                              >
-                                {isPassVisible ? (
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
+                            {isAuthLinked && !actualPassword ? (
+                              <div className="inline-flex items-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200/70 dark:border-emerald-800/70">
+                                <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                <span className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                                  Tersimpan aman di Supabase Auth
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                                <KeyRound className="w-3 h-3 text-slate-400 shrink-0" />
+                                <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 tracking-wider">
+                                  {isPassVisible ? actualPassword || '-' : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVisiblePasswordsMap(prev => ({
+                                      ...prev,
+                                      [user.id]: !prev[user.id]
+                                    }))
+                                  }
+                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer ml-1"
+                                  title={isPassVisible ? 'Sembunyikan Password' : 'Lihat Password'}
+                                >
+                                  {isPassVisible ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </td>
 
@@ -3532,9 +3756,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {/* Modal Tambah / Edit Akun Pengguna & Ceklist Hak Akses Menu Navigasi */}
             {showAddUserModal && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
-                <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl w-full shadow-2xl space-y-4 my-8 animate-in fade-in zoom-in-95 duration-150">
-                  <div className="flex items-start justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+                  <div className="shrink-0 flex items-start justify-between px-6 pt-5 pb-3 border-b border-slate-100 dark:border-slate-800">
                     <div>
                       <h4 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
                         {editingUserId
@@ -3557,14 +3781,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   </div>
 
-                  {userFormError && (
-                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>{userFormError}</span>
-                    </div>
-                  )}
-
-                  <form onSubmit={handleCreateUser} className="space-y-4 text-xs">
+                  <form
+                    id="add-edit-user-form"
+                    noValidate
+                    onSubmit={handleCreateUser}
+                    className="flex-1 overflow-y-auto px-6 py-4 space-y-4 text-xs"
+                  >
                     {/* Row 1: Username & Password Sekaligus */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -3573,10 +3795,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </label>
                         <input
                           type="text"
-                          required
                           disabled={editingUserId !== null && newUsername === 'Admin'}
                           value={newUsername}
-                          onChange={e => setNewUsername(e.target.value)}
+                          onChange={e => {
+                            setNewUsername(e.target.value);
+                            if (userFormError) setUserFormError('');
+                          }}
                           placeholder="contoh: pic_banyuwangi"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-800 disabled:opacity-60"
                         />
@@ -3584,15 +3808,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       <div>
                         <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
-                          Password Login <span className="text-red-500">*</span>
+                          Password Login{' '}
+                          {editingUserId && isSupabaseUuid(editingUserId) ? (
+                            <span className="text-[10px] font-normal text-slate-400">(opsional)</span>
+                          ) : (
+                            <span className="text-red-500">*</span>
+                          )}
                         </label>
                         <div className="relative">
                           <input
                             type={showNewPassword ? 'text' : 'password'}
-                            required
                             value={newPassword}
-                            onChange={e => setNewPassword(e.target.value)}
-                            placeholder="Masukkan password login"
+                            onChange={e => {
+                              setNewPassword(e.target.value);
+                              if (userFormError) setUserFormError('');
+                            }}
+                            placeholder={
+                              editingUserId && isSupabaseUuid(editingUserId)
+                                ? 'Kosongkan jika tidak diubah'
+                                : 'Minimal 8 karakter'
+                            }
                             className="w-full pl-3 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-800"
                           />
                           <button
@@ -3608,6 +3843,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             )}
                           </button>
                         </div>
+                        <p className="text-[10px] text-slate-400 mt-1">
+                          {editingUserId && isSupabaseUuid(editingUserId)
+                            ? 'Isi min. 8 karakter hanya jika ingin mereset password di Supabase Auth.'
+                            : 'Otomatis didaftarkan ke Supabase Auth (min. 8 karakter) agar bisa login lintas perangkat.'}
+                        </p>
                       </div>
                     </div>
 
@@ -3619,9 +3859,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </label>
                         <input
                           type="text"
-                          required
                           value={newNamaLengkap}
-                          onChange={e => setNewNamaLengkap(e.target.value)}
+                          onChange={e => {
+                            setNewNamaLengkap(e.target.value);
+                            if (userFormError) setUserFormError('');
+                          }}
                           placeholder="contoh: Ahmad Pratama, S.E."
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-800"
                         />
@@ -3634,7 +3876,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <input
                           type="email"
                           value={newEmail}
-                          onChange={e => setNewEmail(e.target.value)}
+                          onChange={e => {
+                            setNewEmail(e.target.value);
+                            if (userFormError) setUserFormError('');
+                          }}
                           placeholder="contoh: ahmad.pratama@bi.go.id"
                           className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-800"
                         />
@@ -3652,6 +3897,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         onChange={e => {
                           const selected = e.target.value as UserRole;
                           setNewRole(selected);
+                          setUserFormError('');
                           if (selected === 'Super Admin') {
                             setNewAllowedMenus([...ALL_MENU_IDS]);
                           } else if (selected === 'Admin Operasional') {
@@ -3704,25 +3950,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 dark:bg-slate-800/60 p-2 rounded-xl border border-slate-200/80 dark:border-slate-700">
                         <button
                           type="button"
-                          onClick={() => setNewAllowedMenus([...ALL_MENU_IDS])}
+                          onClick={() => {
+                            setNewAllowedMenus([...ALL_MENU_IDS]);
+                            setUserFormError('');
+                          }}
                           className="px-2.5 py-1 rounded-lg bg-blue-900 text-white font-bold text-[11px] hover:bg-blue-800 cursor-pointer transition-colors"
                         >
                           Pilih Semua Menu ({ALL_MENU_IDS.length})
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            setNewAllowedMenus(['ANALYTICS', 'MAP', 'REKAP', 'QR', 'MONITORING'])
-                          }
+                          onClick={() => {
+                            setNewAllowedMenus(['ANALYTICS', 'MAP', 'REKAP', 'QR', 'MONITORING']);
+                            setUserFormError('');
+                          }}
                           className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] hover:bg-slate-100 cursor-pointer transition-colors"
                         >
                           Preset PIC Lapangan
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            setNewAllowedMenus(['ANALYTICS', 'MAP', 'REKAP', 'AUDIT'])
-                          }
+                          onClick={() => {
+                            setNewAllowedMenus(['ANALYTICS', 'MAP', 'REKAP', 'AUDIT']);
+                            setUserFormError('');
+                          }}
                           className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] hover:bg-slate-100 cursor-pointer transition-colors"
                         >
                           Preset Auditor
@@ -3736,24 +3987,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                       </div>
 
-                      {/* 10 Navigation Menus Checklist Grid */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                      {/* Navigation Menus Checklist Grid */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
                         {ADMIN_NAV_MENUS.map(menu => {
                           const isChecked = newAllowedMenus.includes(menu.id);
+                          const checkboxId = `menu-access-${menu.id}`;
                           return (
                             <label
                               key={menu.id}
-                              onClick={() => toggleAllowedMenuSelection(menu.id)}
-                              className={`p-2.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition-all select-none ${
+                              htmlFor={checkboxId}
+                              className={`p-2.5 rounded-xl border flex items-start gap-2.5 cursor-pointer transition-colors select-none ${
                                 isChecked
                                   ? 'bg-blue-50/80 dark:bg-blue-950/50 border-blue-600 dark:border-blue-500 ring-1 ring-blue-500/30'
                                   : 'bg-white dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/80 hover:border-slate-300'
                               }`}
                             >
                               <input
+                                id={checkboxId}
                                 type="checkbox"
                                 checked={isChecked}
-                                onChange={() => {}}
+                                onChange={() => toggleAllowedMenuSelection(menu.id)}
                                 className="mt-0.5 w-4 h-4 accent-blue-900 rounded cursor-pointer shrink-0"
                               />
                               <div className="min-w-0">
@@ -3778,42 +4031,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                     {/* Status Aktif Langsung Jadi */}
                     <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/50">
-                      <div className="flex items-center gap-2.5">
+                      <label
+                        htmlFor="activeAccountCheck"
+                        className="flex items-center gap-2.5 cursor-pointer select-none w-full"
+                      >
                         <input
                           type="checkbox"
                           id="activeAccountCheck"
                           checked={newIsAccountActive}
                           onChange={e => setNewIsAccountActive(e.target.checked)}
-                          className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                          className="w-4 h-4 accent-emerald-600 rounded cursor-pointer shrink-0"
                         />
-                        <label
-                          htmlFor="activeAccountCheck"
-                          className="text-xs font-bold text-emerald-950 dark:text-emerald-200 cursor-pointer"
-                        >
+                        <span className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
                           Aktifkan akun langsung (Akun langsung jadi & siap login sekarang)
-                        </label>
-                      </div>
+                        </span>
+                      </label>
                     </div>
+                  </form>
 
-                    <div className="pt-3 flex justify-end gap-2 border-t border-slate-200 dark:border-slate-800">
+                  {/* Pinned Footer with Inline Error & Submit Actions */}
+                  <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 px-6 py-3.5 bg-slate-50/80 dark:bg-slate-900 space-y-2.5">
+                    {userFormError && (
+                      <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>{userFormError}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setShowAddUserModal(false);
                           setEditingUserId(null);
                         }}
-                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
                       >
                         Batal
                       </button>
                       <button
+                        form="add-edit-user-form"
                         type="submit"
-                        className="px-5 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold shadow-xs cursor-pointer transition-colors"
+                        disabled={isSavingUser}
+                        className="px-5 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs shadow-xs cursor-pointer transition-colors disabled:opacity-60"
                       >
-                        {editingUserId ? 'Simpan Perubahan Akun' : 'Buat & Aktifkan Akun'}
+                        {isSavingUser
+                          ? 'Menyimpan...'
+                          : editingUserId
+                          ? 'Simpan Perubahan Akun'
+                          : 'Buat & Aktifkan Akun'}
                       </button>
                     </div>
-                  </form>
+                  </div>
                 </div>
               </div>
             )}

@@ -2616,6 +2616,7 @@ export const auditRepository = {
 
 const MANAGED_USER_TOKEN_PREFIX = 'MANAGED_USER::';
 const DELETED_USERS_STORAGE_KEY = 'bi_epml_deleted_user_ids_v1';
+const inMemoryManagedUsersMap = new Map<string, UserAccount>();
 const VALID_EPML_ROLES: UserRole[] = [
   'Super Admin',
   'Admin Operasional',
@@ -2811,8 +2812,12 @@ export const userRepository = {
             });
           }
 
-          // 3. Preserve any locally-created non-deleted accounts not yet present remotely
-          // (prevents 15s background sync from ever wiping newly added accounts)
+          // 3. Preserve any in-memory or locally-created non-deleted accounts not yet present remotely
+          // (prevents background sync or storage quota limits from ever wiping newly added accounts)
+          inMemoryManagedUsersMap.forEach(memAcc => {
+            addUnique(memAcc);
+          });
+
           localUsers.forEach(localAcc => {
             const isDefaultSeedAdmin =
               localAcc.id === 'USR-001' && localAcc.username === 'Admin' && merged.some(m => m.role === 'Super Admin');
@@ -2831,9 +2836,16 @@ export const userRepository = {
         console.warn('[userRepository.listUsers] Fallback to local:', err);
       }
     }
+    const combinedLocal = new Map<string, UserAccount>();
+    localUsers.forEach(u => {
+      if (!deletedIds.has(u.id)) combinedLocal.set(u.id, u);
+    });
+    inMemoryManagedUsersMap.forEach(u => {
+      if (!deletedIds.has(u.id)) combinedLocal.set(u.id, u);
+    });
     return {
       success: true,
-      data: localUsers.filter(u => !deletedIds.has(u.id)),
+      data: Array.from(combinedLocal.values()),
       source: 'local_fallback'
     };
   },
@@ -2848,7 +2860,12 @@ export const userRepository = {
     actorName: string = 'Admin'
   ): Promise<RepositoryResult<UserAccount>> {
     unmarkUserIdDeleted(user.id);
-    StorageService.saveUser(user, actorName);
+    inMemoryManagedUsersMap.set(user.id, { ...user });
+    try {
+      StorageService.saveUser(user, actorName);
+    } catch (storageErr) {
+      console.warn('[userRepository.saveUserProfile] Local cache warning:', storageErr);
+    }
 
     if (isSupabaseConfigured()) {
       try {
@@ -2954,14 +2971,56 @@ export const userRepository = {
   },
 
   /**
+   * Mirrors a verified Supabase Auth user returned by the `admin-manage-user` Edge Function
+   * into local memory/cache (without storing plaintext passwords) and broadcasts realtime sync.
+   */
+  syncCreatedAuthUser(user: UserAccount, oldLegacyId?: string, actorName: string = 'Admin'): void {
+    if (oldLegacyId && oldLegacyId !== user.id) {
+      inMemoryManagedUsersMap.delete(oldLegacyId);
+      markUserIdDeleted(oldLegacyId);
+      try {
+        StorageService.deleteUser(oldLegacyId, actorName);
+      } catch {
+        // non-blocking
+      }
+    }
+    unmarkUserIdDeleted(user.id);
+    const sanitized: UserAccount = { ...user };
+    delete sanitized.password;
+    inMemoryManagedUsersMap.set(user.id, sanitized);
+    try {
+      StorageService.saveUser(sanitized, actorName);
+    } catch {
+      // non-blocking
+    }
+    if (isSupabaseConfigured()) {
+      void SupabaseService.broadcastGlobalSync('users');
+    }
+  },
+
+  /**
    * Toggles active/verification status on a user profile or managed account in Supabase.
    */
   async toggleUserActive(
     userId: string,
     actorName: string = 'Admin'
   ): Promise<RepositoryResult<boolean>> {
-    StorageService.toggleEmailVerification(userId, actorName);
-    const updatedLocal = StorageService.getUsers().find(u => u.id === userId);
+    let nextActive: boolean | undefined;
+    try {
+      nextActive = StorageService.toggleEmailVerification(userId, actorName);
+    } catch {
+      // fallback to in-memory toggle
+    }
+    const existingMem = inMemoryManagedUsersMap.get(userId);
+    if (existingMem) {
+      const toggled = {
+        ...existingMem,
+        isEmailVerified: typeof nextActive === 'boolean' ? nextActive : !existingMem.isEmailVerified
+      };
+      inMemoryManagedUsersMap.set(userId, toggled);
+    }
+    const updatedLocal =
+      StorageService.getUsers().find(u => u.id === userId) || inMemoryManagedUsersMap.get(userId);
 
     if (isSupabaseConfigured() && updatedLocal) {
       try {
@@ -3026,7 +3085,12 @@ export const userRepository = {
    */
   async deleteUser(userId: string, actorName: string = 'Admin'): Promise<RepositoryResult<boolean>> {
     markUserIdDeleted(userId);
-    StorageService.deleteUser(userId, actorName);
+    inMemoryManagedUsersMap.delete(userId);
+    try {
+      StorageService.deleteUser(userId, actorName);
+    } catch {
+      // ignore local cache failure
+    }
 
     if (isSupabaseConfigured()) {
       try {

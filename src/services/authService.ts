@@ -35,6 +35,31 @@ export interface AcceptInvitationResponse {
   error?: string;
 }
 
+export type AdminManageUserAction = 'CREATE' | 'UPDATE' | 'TOGGLE_ACTIVE' | 'DELETE';
+
+export interface AdminManageUserRequest {
+  action: AdminManageUserAction;
+  userId?: string;
+  legacyId?: string;
+  username?: string;
+  namaLengkap?: string;
+  email?: string;
+  password?: string;
+  role?: UserRole;
+  allowedMenus?: AdminMenuTab[];
+  isActive?: boolean;
+}
+
+export interface AdminManageUserResponse {
+  success: boolean;
+  user?: UserAccount;
+  isActive?: boolean;
+  deletedId?: string;
+  error?: string;
+  functionNotDeployed?: boolean;
+  statusCode?: number;
+}
+
 /**
  * AuthService manages Invitation-Only Supabase Authentication and profile resolution.
  * Never allows public sign-up or client-side role self-assignment.
@@ -166,7 +191,7 @@ export class AuthService {
         return {
           success: false,
           error:
-            'Username/Email tidak ditemukan. Pastikan Username atau Email yang dimasukkan sesuai dengan akun yang telah dibuat oleh Admin.'
+            'Username tidak ditemukan di perangkat ini. Masuk menggunakan alamat Email lengkap yang didaftarkan Admin agar terhubung ke Supabase di semua perangkat.'
         };
       }
 
@@ -358,5 +383,97 @@ export class AuthService {
     }
 
     return data as AcceptInvitationResponse;
+  }
+
+  /**
+   * Calls the `admin-manage-user` Supabase Edge Function so Super Admins can
+   * create, update, activate/deactivate, and delete real Supabase Auth accounts
+   * directly from the EPML dashboard without switching to the Supabase console.
+   */
+  static async adminManageUser(
+    req: AdminManageUserRequest
+  ): Promise<AdminManageUserResponse> {
+    if (!isSupabaseConfigured()) {
+      return {
+        success: false,
+        functionNotDeployed: true,
+        error: 'Supabase belum dikonfigurasi pada environment ini.'
+      };
+    }
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session?.access_token) {
+        return {
+          success: false,
+          statusCode: 401,
+          error:
+            'Sesi login Supabase Auth tidak aktif. Login menggunakan akun Super Admin resmi (email Supabase) agar dapat membuat akun langsung di Supabase Auth.'
+        };
+      }
+
+      const { data, error } = await supabase.functions.invoke('admin-manage-user', {
+        body: req
+      });
+
+      if (error) {
+        const errAny = error as { message?: string; name?: string; context?: Response };
+        const resp = errAny?.context;
+        let statusCode: number | undefined;
+        let serverError = '';
+
+        if (resp && typeof resp.clone === 'function') {
+          statusCode = resp.status;
+          try {
+            const parsed = (await resp.clone().json()) as { error?: string };
+            if (parsed?.error) serverError = parsed.error;
+          } catch {
+            // Non-JSON response
+          }
+        }
+
+        const rawMsg = serverError || errAny?.message || '';
+        const isNotDeployed =
+          statusCode === 404 ||
+          errAny?.name === 'FunctionsFetchError' ||
+          /Failed to send a request to the Edge Function|NOT_FOUND|Function not found/i.test(rawMsg);
+
+        return {
+          success: false,
+          statusCode,
+          functionNotDeployed: isNotDeployed,
+          error: isNotDeployed
+            ? 'Fungsi server "admin-manage-user" belum di-deploy ke proyek Supabase Anda.'
+            : serverError || formatSupabaseError(error, 'Gagal mengelola akun di Supabase Auth.')
+        };
+      }
+
+      if (!data || typeof data !== 'object') {
+        return {
+          success: false,
+          error: 'Respons server Supabase tidak valid.'
+        };
+      }
+
+      const payload = data as AdminManageUserResponse;
+      if (!payload.success) {
+        return {
+          success: false,
+          error: payload.error || 'Operasi akun Supabase Auth gagal.'
+        };
+      }
+
+      return payload;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNotDeployed = /Failed to fetch|NetworkError|Edge Function/i.test(msg);
+      return {
+        success: false,
+        functionNotDeployed: isNotDeployed,
+        error: isNotDeployed
+          ? 'Tidak dapat menjangkau Edge Function "admin-manage-user" di Supabase.'
+          : msg
+      };
+    }
   }
 }

@@ -70,27 +70,22 @@ export class StorageService {
    * Initialize local database if not present
    */
   static initDatabase(): void {
-    if (!localStorage.getItem(STORAGE_KEYS.BANTUAN)) {
-      localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(INITIAL_BANTUAN));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS)) {
-      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(INITIAL_AUDIT_LOGS));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.CONFIG)) {
-      localStorage.setItem(STORAGE_KEYS.CONFIG, JSON.stringify(INITIAL_LANDING_CONFIG));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.VENDORS)) {
-      localStorage.setItem(STORAGE_KEYS.VENDORS, JSON.stringify(INITIAL_VENDORS));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.ARTIKEL)) {
-      localStorage.setItem(STORAGE_KEYS.ARTIKEL, JSON.stringify(EPML_ARTIKEL));
-    }
-    if (!localStorage.getItem(STORAGE_KEYS.JADWAL_KALENDER)) {
-      localStorage.setItem(STORAGE_KEYS.JADWAL_KALENDER, JSON.stringify(INITIAL_JADWAL_KALENDER));
-    }
+    const safeInit = (key: string, value: unknown) => {
+      try {
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, JSON.stringify(value));
+        }
+      } catch {
+        // Ignore storage quota / iframe restrictions cleanly
+      }
+    };
+    safeInit(STORAGE_KEYS.BANTUAN, INITIAL_BANTUAN);
+    safeInit(STORAGE_KEYS.USERS, INITIAL_USERS);
+    safeInit(STORAGE_KEYS.AUDIT_LOGS, INITIAL_AUDIT_LOGS);
+    safeInit(STORAGE_KEYS.CONFIG, INITIAL_LANDING_CONFIG);
+    safeInit(STORAGE_KEYS.VENDORS, INITIAL_VENDORS);
+    safeInit(STORAGE_KEYS.ARTIKEL, EPML_ARTIKEL);
+    safeInit(STORAGE_KEYS.JADWAL_KALENDER, INITIAL_JADWAL_KALENDER);
   }
 
   /**
@@ -1279,28 +1274,34 @@ export class StorageService {
   static saveUser(user: UserAccount, actor = 'Admin'): void {
     const users = this.getUsers();
     const index = users.findIndex(u => u.id === user.id);
-    if (index >= 0) {
+    const isUpdate = index >= 0;
+    if (isUpdate) {
       users[index] = user;
-      this.logAudit({
-        username: actor,
-        role: 'Super Admin',
-        aksi: 'UPDATE_USER_ACCESS',
-        target: user.username,
-        detail: `Memperbarui hak akses pengguna: ${user.namaLengkap} (${user.role}). Verified: ${user.isEmailVerified}`,
-        status: 'SUCCESS'
-      });
     } else {
       users.push(user);
+    }
+
+    // Persist user list FIRST before audit logging so a quota error on logs never drops the user
+    try {
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    } catch (err) {
+      console.warn('[StorageService.saveUser] localStorage write warning:', err);
+    }
+
+    try {
       this.logAudit({
         username: actor,
         role: 'Super Admin',
-        aksi: 'CREATE_USER_ACCOUNT',
+        aksi: isUpdate ? 'UPDATE_USER_ACCESS' : 'CREATE_USER_ACCOUNT',
         target: user.username,
-        detail: `Menambahkan akun pengguna baru: ${user.namaLengkap} (${user.role})`,
+        detail: isUpdate
+          ? `Memperbarui hak akses pengguna: ${user.namaLengkap} (${user.role}). Verified: ${user.isEmailVerified}`
+          : `Menambahkan akun pengguna baru: ${user.namaLengkap} (${user.role})`,
         status: 'SUCCESS'
       });
+    } catch {
+      // Non-blocking audit log failure
     }
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
   }
 
   static toggleEmailVerification(userId: string, actor = 'Admin'): boolean {
@@ -1308,15 +1309,23 @@ export class StorageService {
     const user = users.find(u => u.id === userId);
     if (user) {
       user.isEmailVerified = !user.isEmailVerified;
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-      this.logAudit({
-        username: actor,
-        role: 'Super Admin',
-        aksi: 'VERIFY_USER_EMAIL',
-        target: user.username,
-        detail: `Status verifikasi email akun ${user.username} diubah menjadi: ${user.isEmailVerified ? 'Terverifikasi' : 'Belum Diverifikasi'}`,
-        status: 'SUCCESS'
-      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+      } catch (err) {
+        console.warn('[StorageService.toggleEmailVerification] localStorage write warning:', err);
+      }
+      try {
+        this.logAudit({
+          username: actor,
+          role: 'Super Admin',
+          aksi: 'VERIFY_USER_EMAIL',
+          target: user.username,
+          detail: `Status verifikasi email akun ${user.username} diubah menjadi: ${user.isEmailVerified ? 'Terverifikasi' : 'Belum Diverifikasi'}`,
+          status: 'SUCCESS'
+        });
+      } catch {
+        // Non-blocking
+      }
       return user.isEmailVerified;
     }
     return false;
@@ -1328,15 +1337,23 @@ export class StorageService {
     const uname = (target?.username || '').toLowerCase();
     if (uname === 'admin' || uname === 'superadmin') return false; // Prevent removing primary admin
     const filtered = users.filter(u => u.id !== userId);
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
-    this.logAudit({
-      username: actor,
-      role: 'Super Admin',
-      aksi: 'DELETE_USER',
-      target: target?.username || userId,
-      detail: `Menghapus akun pengguna: ${target?.namaLengkap || userId}`,
-      status: 'WARNING'
-    });
+    try {
+      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(filtered));
+    } catch (err) {
+      console.warn('[StorageService.deleteUser] localStorage write warning:', err);
+    }
+    try {
+      this.logAudit({
+        username: actor,
+        role: 'Super Admin',
+        aksi: 'DELETE_USER',
+        target: target?.username || userId,
+        detail: `Menghapus akun pengguna: ${target?.namaLengkap || userId}`,
+        status: 'WARNING'
+      });
+    } catch {
+      // Non-blocking
+    }
     return true;
   }
 
@@ -1666,7 +1683,11 @@ export class StorageService {
     logs.unshift(newLog);
     // Keep max 200 logs
     const trimmed = logs.slice(0, 200);
-    localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(trimmed));
+    try {
+      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(trimmed));
+    } catch {
+      // Ignore storage quota error on audit log writes
+    }
   }
 
   // --- SESSION AUTHENTICATION & PRIVACY ---
