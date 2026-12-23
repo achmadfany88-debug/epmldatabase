@@ -350,7 +350,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
             {/* Bank Indonesia Official Letterhead (KOP SURAT) */}
             <div className="border-b-2 border-slate-900 pb-4 mb-6">
               <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0">
+                <div className="w-12 h-12 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0">
                   <img
                     src="/assets/aistudio/Logo_BI_Bulat_27bc9deb.png"
                     alt="Logo Bank Indonesia"
@@ -358,18 +358,9 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                   />
                 </div>
                 <div className="flex-1">
-                  <h2 className="text-lg font-black tracking-wider uppercase text-blue-950">
-                    BANK INDONESIA
+                  <h2 className="text-base sm:text-lg font-extrabold tracking-wide text-blue-950">
+                    Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur
                   </h2>
-                  <h3 className="text-sm font-bold uppercase tracking-wider text-slate-800">
-                    KANTOR PERWAKILAN PROVINSI JAWA TIMUR
-                  </h3>
-                  <p className="text-[11px] text-slate-600 leading-tight">
-                    Jl. Pahlawan No. 105, Krembangan, Kota Surabaya 60174 &middot; Telepon: (031) 3530351 &middot; Faksimili: (031) 3530350
-                  </p>
-                  <p className="text-[10px] text-slate-500">
-                    Situs Resmi: www.bi.go.id &middot; Surel: humas_jatim@bi.go.id
-                  </p>
                 </div>
               </div>
             </div>
@@ -408,7 +399,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
             </div>
 
             {/* Data Table */}
-            <div className="overflow-x-auto mb-8">
+            <div className="overflow-x-auto">
               <table className="w-full text-[11px] border-collapse border border-slate-300">
                 <thead>
                   <tr className="bg-slate-100 text-slate-800 font-bold">
@@ -477,33 +468,6 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                   </tr>
                 </tfoot>
               </table>
-            </div>
-
-            {/* Official Signature Blocks */}
-            <div className="grid grid-cols-2 gap-8 text-xs text-center mt-12 pt-6 border-t border-slate-200">
-              <div>
-                <p className="text-slate-500">Mengetahui,</p>
-                <p className="font-bold text-slate-900 mt-0.5">
-                  Kepala Perwakilan Bank Indonesia<br />Provinsi Jawa Timur
-                </p>
-                <div className="h-20" />
-                <p className="font-bold underline text-slate-900 uppercase">
-                  Erwin Gunawan Hutapea
-                </p>
-                <p className="text-[10px] text-slate-500">NIP. 19710825 199703 1 001</p>
-              </div>
-
-              <div>
-                <p className="text-slate-500">Surabaya, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
-                <p className="font-bold text-slate-900 mt-0.5">
-                  Pejabat Penanggung Jawab Program EPML<br />Fungsi Pelaksanaan KPSBI Jatim
-                </p>
-                <div className="h-20" />
-                <p className="font-bold underline text-slate-900 uppercase">
-                  Dimas Wicaksono, S.E.
-                </p>
-                <p className="text-[10px] text-slate-500">PIC Asesmen & Lapangan EPML</p>
-              </div>
             </div>
           </div>
           )}
