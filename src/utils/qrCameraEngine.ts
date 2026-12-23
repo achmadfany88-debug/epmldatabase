@@ -14,11 +14,18 @@ export interface CameraCapabilitiesInfo {
   maxZoom: number;
   zoomStep: number;
   activeFocusMode: string;
+  actualFacingMode?: string;
 }
 
 export interface QrDecodeResult {
   data: string;
-  engine: 'barcode-detector' | 'jsqr-full' | 'jsqr-roi' | 'jsqr-contrast';
+  engine:
+    | 'barcode-detector'
+    | 'jsqr-full'
+    | 'jsqr-roi'
+    | 'jsqr-contrast'
+    | 'jsqr-binarized'
+    | 'jsqr-flipped';
 }
 
 interface NativeBarcodeDetector {
@@ -48,6 +55,7 @@ function getBarcodeDetector(): NativeBarcodeDetector | null {
 /**
  * Inspects active camera MediaStreamTrack capabilities and automatically enables
  * continuous auto-focus, exposure, and white balance where supported by the device lens.
+ * Should be called AFTER video.play() resolves so mobile/webcam drivers accept constraints.
  */
 export async function applyAutoFocusAndCameraCapabilities(
   track: MediaStreamTrack | undefined
@@ -63,11 +71,14 @@ export async function applyAutoFocusAndCameraCapabilities(
     activeFocusMode: 'auto'
   };
 
-  if (!track) return defaultInfo;
+  if (!track || track.readyState !== 'live') return defaultInfo;
 
   try {
     const caps = (typeof track.getCapabilities === 'function'
       ? track.getCapabilities()
+      : {}) as Record<string, any>;
+    const settings = (typeof track.getSettings === 'function'
+      ? track.getSettings()
       : {}) as Record<string, any>;
 
     const focusModes: string[] = Array.isArray(caps.focusMode) ? caps.focusMode : [];
@@ -79,7 +90,10 @@ export async function applyAutoFocusAndCameraCapabilities(
     const hasTorch = Boolean(caps.torch);
     const hasAutoFocus = focusModes.length > 0;
     const hasHardwareZoom =
-      caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min;
+      caps.zoom &&
+      typeof caps.zoom.min === 'number' &&
+      typeof caps.zoom.max === 'number' &&
+      caps.zoom.max > caps.zoom.min;
 
     const advancedConstraint: Record<string, any> = {};
     let activeFocusMode = 'auto';
@@ -103,14 +117,34 @@ export async function applyAutoFocusAndCameraCapabilities(
       try {
         await track.applyConstraints({ advanced: [advancedConstraint] } as any);
       } catch {
-        // Fallback: try applying focusMode alone if combined constraints fail on some Android/iOS drivers
+        // Fallback: apply focusMode alone if combined exposure/WB constraints fail
         if (advancedConstraint.focusMode) {
           try {
             await track.applyConstraints({
               advanced: [{ focusMode: advancedConstraint.focusMode }]
             } as any);
           } catch {
-            // Ignore driver-specific rejection
+            try {
+              await track.applyConstraints({
+                focusMode: advancedConstraint.focusMode
+              } as any);
+            } catch {
+              // Ignore driver-specific rejection
+            }
+          }
+        }
+      }
+
+      // Double-check if focusMode took effect; some Chromium drivers require top-level focusMode
+      if (advancedConstraint.focusMode && typeof track.getSettings === 'function') {
+        const afterSettings = track.getSettings() as Record<string, any>;
+        if (afterSettings.focusMode !== advancedConstraint.focusMode) {
+          try {
+            await track.applyConstraints({
+              focusMode: advancedConstraint.focusMode
+            } as any);
+          } catch {
+            // Best-effort only
           }
         }
       }
@@ -124,7 +158,8 @@ export async function applyAutoFocusAndCameraCapabilities(
       minZoom: hasHardwareZoom ? Number(caps.zoom.min) : 1,
       maxZoom: hasHardwareZoom ? Math.min(4, Number(caps.zoom.max)) : 3,
       zoomStep: hasHardwareZoom && caps.zoom.step ? Math.max(0.1, Number(caps.zoom.step)) : 0.25,
-      activeFocusMode
+      activeFocusMode,
+      actualFacingMode: typeof settings.facingMode === 'string' ? settings.facingMode : undefined
     };
   } catch {
     return defaultInfo;
@@ -132,14 +167,16 @@ export async function applyAutoFocusAndCameraCapabilities(
 }
 
 /**
- * Triggers an immediate lens refocus cycle (tap-to-focus or Auto Focus button).
+ * Triggers an immediate lens refocus cycle (tap-to-focus, Auto Focus button, or gentle periodic hunt).
  * Uses `single-shot` pulse (if available) and then restores `continuous` auto-focus.
  */
 export async function triggerManualRefocus(
   track: MediaStreamTrack | undefined,
   pointOfInterest?: { x: number; y: number }
 ): Promise<boolean> {
-  if (!track || typeof track.applyConstraints !== 'function') return false;
+  if (!track || track.readyState !== 'live' || typeof track.applyConstraints !== 'function') {
+    return false;
+  }
   try {
     const caps = (typeof track.getCapabilities === 'function'
       ? track.getCapabilities()
@@ -163,18 +200,24 @@ export async function triggerManualRefocus(
     }
 
     if (Object.keys(pulseConstraint).length > 0) {
-      await track.applyConstraints({ advanced: [pulseConstraint] } as any);
+      try {
+        await track.applyConstraints({ advanced: [pulseConstraint] } as any);
+      } catch {
+        if (pulseConstraint.focusMode) {
+          await track.applyConstraints({ focusMode: pulseConstraint.focusMode } as any).catch(() => {});
+        }
+      }
     }
 
     // Re-engage continuous auto-focus shortly after single-shot lock so movement stays crisp
     if (focusModes.includes('continuous') && pulseConstraint.focusMode === 'single-shot') {
-      setTimeout(() => {
+      window.setTimeout(() => {
         if (track.readyState === 'live') {
           track
             .applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as any)
             .catch(() => {});
         }
-      }, 650);
+      }, 550);
     }
     return true;
   } catch {
@@ -189,7 +232,9 @@ export async function applyCameraZoom(
   track: MediaStreamTrack | undefined,
   zoomLevel: number
 ): Promise<boolean> {
-  if (!track || typeof track.applyConstraints !== 'function') return false;
+  if (!track || track.readyState !== 'live' || typeof track.applyConstraints !== 'function') {
+    return false;
+  }
   try {
     const caps = (typeof track.getCapabilities === 'function'
       ? track.getCapabilities()
@@ -204,15 +249,14 @@ export async function applyCameraZoom(
 }
 
 /**
- * Boosts grayscale contrast in-place on an ImageData buffer so printed dark-navy (#002B66)
- * QR codes on white paper pop cleanly under glare, low light, or slight blur.
+ * Boosts grayscale contrast in-place on an ImageData buffer with a proper 0..255 midpoint
+ * S-curve so printed black/navy QR codes on white paper pop cleanly under glare or low light.
  */
 function enhanceContrastForPrintedQr(imageData: ImageData): ImageData {
   const data = imageData.data;
   let minLum = 255;
   let maxLum = 0;
 
-  // Subsample stride for fast min/max histogram stretch
   for (let i = 0; i < data.length; i += 16) {
     const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
     if (lum < minLum) minLum = lum;
@@ -220,13 +264,12 @@ function enhanceContrastForPrintedQr(imageData: ImageData): ImageData {
   }
 
   const range = Math.max(24, maxLum - minLum);
-  const mid = minLum + range * 0.52;
 
   for (let i = 0; i < data.length; i += 4) {
     const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
-    // Steep S-curve contrast around midpoint to crisp up navy-on-white QR modules
     let normalized = ((lum - minLum) / range) * 255;
-    normalized = normalized < mid - minLum ? normalized * 0.55 : Math.min(255, normalized * 1.25 + 22);
+    // Proper 0..255 midpoint S-curve (darks pulled sharply down, lights pushed cleanly white)
+    normalized = normalized < 132 ? normalized * 0.42 : Math.min(255, normalized * 1.32 + 24);
     const val = normalized < 0 ? 0 : normalized > 255 ? 255 : normalized | 0;
     data[i] = val;
     data[i + 1] = val;
@@ -236,16 +279,71 @@ function enhanceContrastForPrintedQr(imageData: ImageData): ImageData {
   return imageData;
 }
 
+/**
+ * Fast Otsu global binarization for crisp pure black/white QR module recovery
+ * on slightly soft, dimly lit, or screen-displayed QR codes.
+ */
+function binarizeImageDataForQr(imageData: ImageData): ImageData {
+  const data = imageData.data;
+  const hist = new Uint32Array(256);
+  let totalPixels = 0;
+
+  for (let i = 0; i < data.length; i += 16) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    hist[lum]++;
+    totalPixels++;
+  }
+
+  if (totalPixels === 0) return imageData;
+
+  let sum = 0;
+  for (let t = 0; t < 256; t++) sum += t * hist[t];
+
+  let sumB = 0;
+  let wB = 0;
+  let maxVariance = 0;
+  let threshold = 128;
+
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = totalPixels - wB;
+    if (wF === 0) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVariance) {
+      maxVariance = between;
+      threshold = t;
+    }
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    const lum = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
+    const val = lum < threshold ? 0 : 255;
+    data[i] = val;
+    data[i + 1] = val;
+    data[i + 2] = val;
+  }
+
+  return imageData;
+}
+
+type JsQrPreprocess = 'none' | 'contrast' | 'otsu';
+
 function tryJsQrOnCanvas(
   canvas: HTMLCanvasElement,
-  withContrastBoost: boolean
+  preprocess: JsQrPreprocess = 'none'
 ): string | null {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx || canvas.width < 16 || canvas.height < 16) return null;
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  if (withContrastBoost) {
+  if (preprocess === 'contrast') {
     enhanceContrastForPrintedQr(imageData);
+  } else if (preprocess === 'otsu') {
+    binarizeImageDataForQr(imageData);
   }
 
   const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
@@ -255,15 +353,17 @@ function tryJsQrOnCanvas(
 }
 
 /**
- * Draws a cropped/scaled region of a video/image/canvas into a reusable canvas.
+ * Draws a cropped/scaled region of a video/image/canvas into a reusable canvas,
+ * with optional horizontal un-mirroring for webcams that output hardware-mirrored streams.
  */
 function drawRegionToCanvas(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   srcW: number,
   srcH: number,
-  cropFraction: number, // 1.0 = full frame, 0.65 = center 65%
+  cropFraction: number, // 1.0 = full frame, 0.72 = center 72%
   maxDimension: number,
-  targetCanvas?: HTMLCanvasElement
+  targetCanvas?: HTMLCanvasElement,
+  flipHorizontal = false
 ): HTMLCanvasElement {
   const canvas = targetCanvas || document.createElement('canvas');
   const cropW = Math.max(1, Math.round(srcW * cropFraction));
@@ -280,15 +380,38 @@ function drawRegionToCanvas(
 
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (ctx) {
+    ctx.save();
     ctx.imageSmoothingEnabled = true;
+    if (flipHorizontal) {
+      ctx.translate(dstW, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(source, sx, sy, cropW, cropH, 0, 0, dstW, dstH);
+    ctx.restore();
   }
   return canvas;
 }
 
+async function tryBarcodeDetectorOnSource(
+  source: ImageBitmapSource
+): Promise<string | null> {
+  const detector = getBarcodeDetector();
+  if (!detector) return null;
+  try {
+    const detections = await detector.detect(source);
+    const found = detections?.find(d => d?.rawValue && d.rawValue.trim().length > 0);
+    return found?.rawValue?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * High-accuracy multi-pass QR decoder for live camera video frames.
- * Combines native hardware BarcodeDetector (when available) + center-ROI + contrast-boosted jsQR.
+ * Fast, high-accuracy live auto-scan QR decoder for continuous video frames.
+ * Automatically handles:
+ * - Native hardware BarcodeDetector (Chrome/Edge/Android)
+ * - Center ROI + Full frame + Contrast-enhanced + Otsu binarized jsQR
+ * - Automatic horizontal un-mirroring fallback for hardware-mirrored laptop webcams
  */
 export async function decodeQrFromVideoFrame(
   video: HTMLVideoElement,
@@ -296,6 +419,8 @@ export async function decodeQrFromVideoFrame(
     digitalZoom?: number;
     deepPass?: boolean;
     workCanvas?: HTMLCanvasElement;
+    preferFlipped?: boolean;
+    frameTick?: number;
   }
 ): Promise<QrDecodeResult | null> {
   if (!video || video.readyState < 2) return null;
@@ -305,71 +430,77 @@ export async function decodeQrFromVideoFrame(
 
   const digitalZoom = Math.max(1, options?.digitalZoom || 1);
   const deepPass = Boolean(options?.deepPass);
+  const preferFlipped = Boolean(options?.preferFlipped);
+  const frameTick = options?.frameTick ?? 0;
   const workCanvas = options?.workCanvas || document.createElement('canvas');
 
-  // Pass 0: Native BarcodeDetector (hardware accelerated on Chrome/Edge/Android)
-  const detector = getBarcodeDetector();
-  if (detector) {
-    try {
-      const detections = await detector.detect(video);
-      const found = detections?.find(d => d?.rawValue && d.rawValue.trim().length > 0);
-      if (found?.rawValue) {
-        return { data: found.rawValue.trim(), engine: 'barcode-detector' };
-      }
-    } catch {
-      // Fall through to canvas passes
+  // Pass 0: Native BarcodeDetector directly on live <video> (fastest when non-mirrored)
+  if (!preferFlipped) {
+    const nativeDirect = await tryBarcodeDetectorOnSource(video);
+    if (nativeDirect) {
+      return { data: nativeDirect, engine: 'barcode-detector' };
     }
   }
 
   // Pass 1: Center ROI matching viewfinder + digital zoom
-  const roiFraction = Math.min(1, Math.max(0.32, 0.72 / digitalZoom));
-  drawRegionToCanvas(video, vw, vh, roiFraction, deepPass ? 960 : 680, workCanvas);
+  const roiFraction = Math.min(1, Math.max(0.35, 0.76 / digitalZoom));
+  drawRegionToCanvas(video, vw, vh, roiFraction, deepPass ? 900 : 640, workCanvas, preferFlipped);
 
-  if (detector) {
-    try {
-      const roiDetections = await detector.detect(workCanvas);
-      const found = roiDetections?.find(d => d?.rawValue && d.rawValue.trim().length > 0);
-      if (found?.rawValue) {
-        return { data: found.rawValue.trim(), engine: 'barcode-detector' };
-      }
-    } catch {
-      // Continue to jsQR
-    }
+  const roiNative = await tryBarcodeDetectorOnSource(workCanvas);
+  if (roiNative) {
+    return { data: roiNative, engine: 'barcode-detector' };
   }
 
-  const roiRaw = tryJsQrOnCanvas(workCanvas, false);
+  const roiRaw = tryJsQrOnCanvas(workCanvas, 'none');
   if (roiRaw) {
-    return { data: roiRaw, engine: 'jsqr-roi' };
+    return { data: roiRaw, engine: preferFlipped ? 'jsqr-flipped' : 'jsqr-roi' };
   }
 
-  // Pass 2: Contrast-enhanced Center ROI (specifically rescues printed navy-blue #002B66 stickers)
-  const roiContrast = tryJsQrOnCanvas(workCanvas, true);
+  const roiContrast = tryJsQrOnCanvas(workCanvas, 'contrast');
   if (roiContrast) {
     return { data: roiContrast, engine: 'jsqr-contrast' };
   }
 
-  // Pass 3: Scaled full frame (handles QR held closer/slightly off-center)
-  drawRegionToCanvas(video, vw, vh, Math.min(1, 1 / digitalZoom), deepPass ? 1024 : 720, workCanvas);
-  const fullRaw = tryJsQrOnCanvas(workCanvas, false);
+  // Pass 2: Full frame (handles QR held closer, wider, or slightly off-center)
+  drawRegionToCanvas(
+    video,
+    vw,
+    vh,
+    Math.min(1, 1 / digitalZoom),
+    deepPass ? 960 : 680,
+    workCanvas,
+    preferFlipped
+  );
+
+  const fullRaw = tryJsQrOnCanvas(workCanvas, 'none');
   if (fullRaw) {
-    return { data: fullRaw, engine: 'jsqr-full' };
+    return { data: fullRaw, engine: preferFlipped ? 'jsqr-flipped' : 'jsqr-full' };
   }
 
-  // Pass 4 (Deep Snapshot Mode only): Tighter center crop + contrast boost on full frame
-  if (deepPass) {
-    const fullContrast = tryJsQrOnCanvas(workCanvas, true);
-    if (fullContrast) {
-      return { data: fullContrast, engine: 'jsqr-contrast' };
+  // Pass 3: Alternating live passes to keep frame rate silky-smooth (~110ms)
+  // Even ticks: Otsu binarized full frame (recovers low-light / screen glare / soft focus)
+  // Odd ticks: Horizontally-flipped pass (auto-decodes hardware-mirrored laptop webcams!)
+  if (deepPass || frameTick % 2 === 0) {
+    const fullBinarized = tryJsQrOnCanvas(workCanvas, 'otsu');
+    if (fullBinarized) {
+      return { data: fullBinarized, engine: 'jsqr-binarized' };
     }
+  }
 
-    drawRegionToCanvas(video, vw, vh, 0.45, 900, workCanvas);
-    const tightRaw = tryJsQrOnCanvas(workCanvas, false);
-    if (tightRaw) {
-      return { data: tightRaw, engine: 'jsqr-roi' };
+  if (deepPass || frameTick % 2 === 1) {
+    const altFlip = !preferFlipped;
+    drawRegionToCanvas(video, vw, vh, roiFraction, 620, workCanvas, altFlip);
+    const flippedNative = await tryBarcodeDetectorOnSource(workCanvas);
+    if (flippedNative) {
+      return { data: flippedNative, engine: 'jsqr-flipped' };
     }
-    const tightContrast = tryJsQrOnCanvas(workCanvas, true);
-    if (tightContrast) {
-      return { data: tightContrast, engine: 'jsqr-contrast' };
+    const flippedRaw = tryJsQrOnCanvas(workCanvas, 'none');
+    if (flippedRaw) {
+      return { data: flippedRaw, engine: 'jsqr-flipped' };
+    }
+    const flippedContrast = tryJsQrOnCanvas(workCanvas, 'contrast');
+    if (flippedContrast) {
+      return { data: flippedContrast, engine: 'jsqr-flipped' };
     }
   }
 
@@ -377,7 +508,7 @@ export async function decodeQrFromVideoFrame(
 }
 
 /**
- * High-accuracy multi-scale & contrast-enhanced QR decoder for uploaded or snapped photos.
+ * High-accuracy multi-scale, contrast-enhanced & flip-safe QR decoder for uploaded photos.
  */
 export async function decodeQrFromImageElement(
   img: HTMLImageElement | HTMLCanvasElement
@@ -386,32 +517,33 @@ export async function decodeQrFromImageElement(
   const srcH = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height;
   if (srcW <= 0 || srcH <= 0) return null;
 
-  const detector = getBarcodeDetector();
-  if (detector) {
-    try {
-      const detections = await detector.detect(img);
-      const found = detections?.find(d => d?.rawValue && d.rawValue.trim().length > 0);
-      if (found?.rawValue) {
-        return { data: found.rawValue.trim(), engine: 'barcode-detector' };
-      }
-    } catch {
-      // Fallback to multi-scale jsQR
-    }
+  const nativeDirect = await tryBarcodeDetectorOnSource(img);
+  if (nativeDirect) {
+    return { data: nativeDirect, engine: 'barcode-detector' };
   }
 
   const workCanvas = document.createElement('canvas');
-  const attempts: Array<{ crop: number; maxDim: number; contrast: boolean; engine: QrDecodeResult['engine'] }> = [
-    { crop: 1.0, maxDim: 1200, contrast: false, engine: 'jsqr-full' },
-    { crop: 1.0, maxDim: 1200, contrast: true, engine: 'jsqr-contrast' },
-    { crop: 0.7, maxDim: 1000, contrast: false, engine: 'jsqr-roi' },
-    { crop: 0.7, maxDim: 1000, contrast: true, engine: 'jsqr-contrast' },
-    { crop: 0.45, maxDim: 900, contrast: true, engine: 'jsqr-contrast' },
-    { crop: 1.0, maxDim: 680, contrast: false, engine: 'jsqr-full' }
+  const attempts: Array<{
+    crop: number;
+    maxDim: number;
+    preprocess: JsQrPreprocess;
+    flip: boolean;
+    engine: QrDecodeResult['engine'];
+  }> = [
+    { crop: 1.0, maxDim: 1200, preprocess: 'none', flip: false, engine: 'jsqr-full' },
+    { crop: 1.0, maxDim: 1200, preprocess: 'contrast', flip: false, engine: 'jsqr-contrast' },
+    { crop: 1.0, maxDim: 1100, preprocess: 'otsu', flip: false, engine: 'jsqr-binarized' },
+    { crop: 0.72, maxDim: 1000, preprocess: 'none', flip: false, engine: 'jsqr-roi' },
+    { crop: 0.72, maxDim: 1000, preprocess: 'contrast', flip: false, engine: 'jsqr-contrast' },
+    { crop: 0.48, maxDim: 900, preprocess: 'otsu', flip: false, engine: 'jsqr-binarized' },
+    { crop: 1.0, maxDim: 720, preprocess: 'none', flip: false, engine: 'jsqr-full' },
+    { crop: 1.0, maxDim: 1000, preprocess: 'none', flip: true, engine: 'jsqr-flipped' },
+    { crop: 0.72, maxDim: 900, preprocess: 'contrast', flip: true, engine: 'jsqr-flipped' }
   ];
 
   for (const attempt of attempts) {
-    drawRegionToCanvas(img, srcW, srcH, attempt.crop, attempt.maxDim, workCanvas);
-    const decoded = tryJsQrOnCanvas(workCanvas, attempt.contrast);
+    drawRegionToCanvas(img, srcW, srcH, attempt.crop, attempt.maxDim, workCanvas, attempt.flip);
+    const decoded = tryJsQrOnCanvas(workCanvas, attempt.preprocess);
     if (decoded) {
       return { data: decoded, engine: attempt.engine };
     }

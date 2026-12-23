@@ -910,9 +910,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     'Lainnya'
   ];
 
-  // Ensure every Bantuan item has a generated QR code immediately upon listing or creation
+  // Ensure every Bantuan item has a compact, high-contrast QR code immediately upon listing or creation
   useEffect(() => {
-    if (bantuanList.some(b => !b.qrCodeDataUrl)) {
+    const needsCompactUpgrade =
+      bantuanList.length > 0 &&
+      typeof localStorage !== 'undefined' &&
+      !localStorage.getItem('bi_epml_qr_compact_v3_migrated');
+    if (needsCompactUpgrade || bantuanList.some(b => !b.qrCodeDataUrl)) {
       StorageService.ensureAllQrCodesGenerated().then(hydrated => {
         onUpdateBantuanList(hydrated);
       });

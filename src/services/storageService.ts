@@ -480,23 +480,9 @@ export class StorageService {
 
   static buildQrTextPayload(item: BantuanItem, copyIndex = 1, totalCopies = 1): string {
     const unitMeta = this.getSpecificUnitLabel(item, copyIndex, totalCopies);
-
-    return [
-      'BANTUAN EPML DARI BANK INDONESIA - QR UNIT BARANG TERINTEGRASI MONITORING',
-      `Kode QR Unit: ${unitMeta.unitCode}`,
-      `ID Bantuan: ${item.id}`,
-      `ID Item Monitoring: ${unitMeta.itemId}`,
-      `Urutan Unit Global: Unit ${copyIndex} dari ${totalCopies}`,
-      `Penerima: ${item.namaPenerima}`,
-      `Tahun: ${item.tahun} (${item.triwulan})`,
-      `Lokasi: ${item.kabupatenKota}`,
-      `Kategori: ${item.kategoriLembaga}`,
-      `Nama Item Barang: ${unitMeta.namaBarang}`,
-      `Kuantitas Item Ini: Unit #${unitMeta.unitNumber} dari ${unitMeta.unitTotalInItem} ${unitMeta.satuan}`,
-      `Vendor: ${unitMeta.vendorLabel}`,
-      `Kondisi Unit Saat Ini: ${unitMeta.kondisiUnit}`,
-      `Fitur Monitoring Terhubung: Edit Sekaligus Semua (${unitMeta.totalRecipientUnits} Unit) | Update Semua "${unitMeta.namaBarang}" (${unitMeta.unitTotalInItem} Unit) | Update Satuan Unit #${unitMeta.unitNumber}`
-    ].join('\n');
+    // Compact uppercase alphanumeric code (e.g. EPML-JTM-2026-001-U01) -> QR Version 2 (25x25),
+    // clean large blocks that scan instantly from any distance without dense complex patterns.
+    return unitMeta.unitCode.toUpperCase();
   }
 
   /**
@@ -522,7 +508,7 @@ export class StorageService {
     let requestedGlobalUnit: number | null = null;
     let explicitQrUnitCode: string | null = null;
 
-    // 1. Check multi-line official QR Sticker Payload first
+    // 1. Check multi-line official QR Sticker Payload first (backward compatibility with legacy stickers)
     const qrUnitLineMatch = clean.match(/Kode QR Unit:\s*(EPML-[A-Z0-9-]+-U\d+)/i);
     const idBantuanLineMatch = clean.match(/ID Bantuan:\s*(EPML-[A-Z0-9-]+)/i);
 
@@ -631,7 +617,7 @@ export class StorageService {
     copyIndex = 1,
     totalCopies = 1
   ): Promise<string> {
-    const cacheKey = `${item.id}::${copyIndex}::${totalCopies}::${item.updatedAt || ''}`;
+    const cacheKey = `v3-compact::${item.id}::${copyIndex}::${totalCopies}`;
     const cached = unitQrMemoryCache.get(cacheKey);
     if (cached) return cached;
 
@@ -639,10 +625,10 @@ export class StorageService {
       const qrPayload = this.buildQrTextPayload(item, copyIndex, totalCopies);
       const dataUrl = await QRCode.toDataURL(qrPayload, {
         errorCorrectionLevel: 'M',
-        margin: 2,
-        width: 320,
+        margin: 3,
+        width: 360,
         color: {
-          dark: '#002B66',
+          dark: '#000000',
           light: '#FFFFFF'
         }
       });
@@ -657,9 +643,12 @@ export class StorageService {
   static async ensureAllQrCodesGenerated(): Promise<BantuanItem[]> {
     const list = this.getBantuanList();
     let updated = false;
+    const QR_MIGRATION_KEY = 'bi_epml_qr_compact_v3_migrated';
+    const needsCompactMigration =
+      typeof localStorage !== 'undefined' && !localStorage.getItem(QR_MIGRATION_KEY);
 
     for (let i = 0; i < list.length; i++) {
-      if (!list[i].qrCodeDataUrl) {
+      if (needsCompactMigration || !list[i].qrCodeDataUrl) {
         const dataUrl = await this.generateQrCodeDataUrl(list[i]);
         if (dataUrl) {
           list[i].qrCodeDataUrl = dataUrl;
@@ -670,6 +659,9 @@ export class StorageService {
 
     if (updated) {
       localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(list));
+    }
+    if (needsCompactMigration && typeof localStorage !== 'undefined') {
+      localStorage.setItem(QR_MIGRATION_KEY, '1');
     }
 
     return list;

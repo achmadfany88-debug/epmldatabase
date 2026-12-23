@@ -18,8 +18,7 @@ import {
   triggerManualRefocus,
   applyCameraZoom,
   decodeQrFromVideoFrame,
-  decodeQrFromImageElement,
-  captureVideoSnapshot
+  decodeQrFromImageElement
 } from '../../utils/qrCameraEngine';
 import {
   X,
@@ -37,7 +36,7 @@ import {
   ZoomIn,
   ZoomOut,
   Focus,
-  Aperture,
+  FlipHorizontal2,
   Check,
   RotateCcw,
   SlidersHorizontal,
@@ -122,12 +121,15 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const refocusTimerRef = useRef<number | null>(null);
+  const frameTickRef = useRef<number>(0);
   const isDecodingFrameRef = useRef<boolean>(false);
   const isPausedRef = useRef<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bantuanListRef = useRef<BantuanItem[]>(bantuanList);
   const zoomLevelRef = useRef<number>(1);
   const hasHardwareZoomRef = useRef<boolean>(false);
+  const isHorizontalFlippedRef = useRef<boolean>(false);
 
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isDetectingCamera, setIsDetectingCamera] = useState<boolean>(false);
@@ -142,7 +144,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [hasHardwareZoom, setHasHardwareZoom] = useState<boolean>(false);
   const [maxZoom, setMaxZoom] = useState<number>(3);
-  const [isCapturingSnapshot, setIsCapturingSnapshot] = useState<boolean>(false);
+  const [isHorizontalFlipped, setIsHorizontalFlipped] = useState<boolean>(false);
   const [scanHintMessage, setScanHintMessage] = useState<string | null>(null);
   const [isQrDetectedFlash, setIsQrDetectedFlash] = useState<boolean>(false);
   const [detectedQrCodeText, setDetectedQrCodeText] = useState<string>('');
@@ -158,6 +160,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   useEffect(() => {
     hasHardwareZoomRef.current = hasHardwareZoom;
   }, [hasHardwareZoom]);
+
+  useEffect(() => {
+    isHorizontalFlippedRef.current = isHorizontalFlipped;
+  }, [isHorizontalFlipped]);
 
   // Lightbox for enlarging photo
   const [lightboxState, setLightboxState] = useState<{
@@ -313,7 +319,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       window.clearTimeout(scanTimerRef.current);
       scanTimerRef.current = null;
     }
+    if (refocusTimerRef.current !== null) {
+      window.clearInterval(refocusTimerRef.current);
+      refocusTimerRef.current = null;
+    }
     isDecodingFrameRef.current = false;
+    isPausedRef.current = false;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => {
         try {
@@ -332,9 +343,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     setHasHardwareZoom(false);
   };
 
-  // Robust auto-detect camera function with Continuous Auto-Focus & High-Res QR capture
+  // Robust auto-detect camera function with post-play Continuous Auto-Focus & Instant Live Auto-Scan
   const startCamera = async (targetDeviceId?: string, mode?: 'environment' | 'user') => {
     stopCamera();
+    isPausedRef.current = false;
+    frameTickRef.current = 0;
     setCameraError(null);
     setScanHintMessage(null);
     setIsDetectingCamera(true);
@@ -380,24 +393,37 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     let stream: MediaStream | null = null;
     const preferFacing = mode || facingMode;
 
+    // Prioritize 1280x720 with continuous focusMode first (avoids 1080p fixed-focus sensor lock)
     const constraintAttempts: MediaStreamConstraints[] = [];
     if (targetDeviceId) {
-      constraintAttempts.push({
-        video: {
-          deviceId: { exact: targetDeviceId },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 }
+      constraintAttempts.push(
+        {
+          video: {
+            deviceId: { exact: targetDeviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            advanced: [{ focusMode: 'continuous' } as any]
+          } as MediaTrackConstraints,
+          audio: false
         },
-        audio: false
-      });
+        {
+          video: {
+            deviceId: { exact: targetDeviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          },
+          audio: false
+        }
+      );
     }
     constraintAttempts.push(
       {
         video: {
           facingMode: { ideal: preferFacing },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 }
-        },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          advanced: [{ focusMode: 'continuous' } as any]
+        } as MediaTrackConstraints,
         audio: false
       },
       {
@@ -405,6 +431,14 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           facingMode: { ideal: preferFacing },
           width: { ideal: 1280 },
           height: { ideal: 720 }
+        },
+        audio: false
+      },
+      {
+        video: {
+          facingMode: { ideal: preferFacing },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
         },
         audio: false
       },
@@ -445,15 +479,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     setIsCameraActive(true);
     setIsDetectingCamera(false);
 
-    // Apply Continuous Auto-Focus, Exposure, White Balance & inspect Torch/Zoom capabilities
-    const track = stream.getVideoTracks()[0];
-    const caps = await applyAutoFocusAndCameraCapabilities(track);
-    setHasTorch(caps.hasTorch);
-    setHasAutoFocus(caps.hasAutoFocus);
-    setHasHardwareZoom(caps.hasHardwareZoom);
-    setMaxZoom(caps.maxZoom);
-    setZoomLevel(1);
-
     const videoEl = videoRef.current;
     if (videoEl) {
       videoEl.srcObject = stream;
@@ -464,11 +489,42 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       } catch (e) {
         console.warn('video.play() interrupted:', e);
       }
-      startScanLoop();
     }
+
+    // Apply Continuous Auto-Focus AFTER video.play() so mobile & webcam lenses accept focusMode
+    const track = stream.getVideoTracks()[0];
+    const caps = await applyAutoFocusAndCameraCapabilities(track);
+    setHasTorch(caps.hasTorch);
+    setHasAutoFocus(caps.hasAutoFocus);
+    setHasHardwareZoom(caps.hasHardwareZoom);
+    setMaxZoom(caps.maxZoom);
+    setZoomLevel(1);
+    if (caps.actualFacingMode === 'user' || caps.actualFacingMode === 'environment') {
+      setFacingMode(caps.actualFacingMode);
+    }
+
+    // Post-warmup refocus pulse (450ms) so lens locks cleanly right after stream starts
+    window.setTimeout(() => {
+      const liveTrack = streamRef.current?.getVideoTracks()[0];
+      if (liveTrack && liveTrack.readyState === 'live') {
+        void applyAutoFocusAndCameraCapabilities(liveTrack);
+      }
+    }, 450);
+
+    // Gentle periodic auto-focus assist every 3.5s while scanning so blurry close-up QR locks automatically
+    if (caps.hasAutoFocus) {
+      refocusTimerRef.current = window.setInterval(() => {
+        const liveTrack = streamRef.current?.getVideoTracks()[0];
+        if (liveTrack && liveTrack.readyState === 'live' && !isPausedRef.current) {
+          void triggerManualRefocus(liveTrack);
+        }
+      }, 3500);
+    }
+
+    startScanLoop();
   };
 
-  // Throttled high-accuracy multi-pass async QR scan loop (BarcodeDetector + ROI + contrast-boosted jsQR)
+  // Continuous real-time automatic QR scan loop (scans directly without needing shutter capture)
   const startScanLoop = () => {
     if (scanTimerRef.current !== null) {
       window.clearTimeout(scanTimerRef.current);
@@ -491,10 +547,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             canvasRef.current = document.createElement('canvas');
           }
           const effectiveDigitalZoom = hasHardwareZoomRef.current ? 1 : zoomLevelRef.current;
+          frameTickRef.current += 1;
           const result = await decodeQrFromVideoFrame(video, {
             digitalZoom: effectiveDigitalZoom,
             deepPass: false,
-            workCanvas: canvasRef.current
+            workCanvas: canvasRef.current,
+            preferFlipped: isHorizontalFlippedRef.current,
+            frameTick: frameTickRef.current
           });
 
           if (result?.data && !isPausedRef.current) {
@@ -507,10 +566,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
         }
       }
 
-      scheduleNext(160);
+      scheduleNext(110);
     };
 
-    scheduleNext(200);
+    scheduleNext(120);
   };
 
   const handleQrCodeDetected = (rawCode: string) => {
@@ -587,49 +646,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     if (hasHardwareZoom) {
       const track = streamRef.current?.getVideoTracks()[0];
       await applyCameraZoom(track, next);
-    }
-  };
-
-  // Capture crisp still photo from live camera & run deep multi-pass QR decode
-  const handleCaptureAndScanSnapshot = async () => {
-    const video = videoRef.current;
-    if (!video || !isCameraActive || isCapturingSnapshot) return;
-    setIsCapturingSnapshot(true);
-    setScanHintMessage(null);
-    setCameraError(null);
-
-    try {
-      // Trigger a quick focus pulse right before snapping if lens supports AF
-      const track = streamRef.current?.getVideoTracks()[0];
-      if (hasAutoFocus && track) {
-        await triggerManualRefocus(track);
-        await new Promise(resolve => setTimeout(resolve, 180));
-      }
-
-      const effectiveDigitalZoom = hasHardwareZoom ? 1 : zoomLevel;
-      const deepVideoRes = await decodeQrFromVideoFrame(video, {
-        digitalZoom: effectiveDigitalZoom,
-        deepPass: true
-      });
-      if (deepVideoRes?.data) {
-        handleQrCodeDetectedRef.current(deepVideoRes.data);
-        return;
-      }
-
-      const snapshot = captureVideoSnapshot(video, effectiveDigitalZoom);
-      if (snapshot) {
-        const deepImgRes = await decodeQrFromImageElement(snapshot.canvas);
-        if (deepImgRes?.data) {
-          handleQrCodeDetectedRef.current(deepImgRes.data);
-          return;
-        }
-      }
-
-      setScanHintMessage(
-        'Foto berhasil dijepret, namun QR belum terbaca jelas. Dekatkan/perbesar Zoom (1.5x-2.0x), tap layar untuk Auto Focus, atau pastikan stiker QR cukup terang.'
-      );
-    } finally {
-      setIsCapturingSnapshot(false);
     }
   };
 
@@ -1047,17 +1063,18 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                     : 'border-slate-800 shadow-md'
                 }`}
               >
-                {/* 1. Live Video Stream (always mounted in DOM for instant Android/iOS/Desktop decoding) */}
+                {/* 1. Live Video Stream (non-mirrored by default, instant live auto-scan) */}
                 <video
                   ref={videoRef}
                   playsInline
                   autoPlay
                   muted
-                  style={
-                    !hasHardwareZoom && zoomLevel > 1
-                      ? { transform: `scale(${zoomLevel})`, transformOrigin: 'center center' }
-                      : undefined
-                  }
+                  style={{
+                    transform: `${isHorizontalFlipped ? 'scaleX(-1)' : 'scaleX(1)'}${
+                      !hasHardwareZoom && zoomLevel > 1 ? ` scale(${zoomLevel})` : ''
+                    }`,
+                    transformOrigin: 'center center'
+                  }}
                   className={`w-full h-full object-cover transition-transform duration-150 ${
                     isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
                   }`}
@@ -1089,8 +1106,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                       <>
                         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                         <span className="text-emerald-300">
-                          {facingMode === 'environment' ? 'Kamera Belakang' : 'Webcam / Depan'} •{' '}
-                          {isFocusing ? 'Memfokuskan...' : hasAutoFocus ? 'AF Aktif' : 'Siap Scan'}
+                          {facingMode === 'environment' ? 'Kamera Belakang' : 'Kamera Depan / Webcam'} •{' '}
+                          {isFocusing ? 'Memfokuskan...' : hasAutoFocus ? 'AF Otomatis' : 'Auto Scan'}
                         </span>
                       </>
                     ) : (
@@ -1114,7 +1131,23 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                         title="Picu Auto Focus Kamera (atau tap langsung pada tampilan kamera)"
                       >
                         <Focus className={`w-3.5 h-3.5 ${isFocusing ? 'animate-spin' : 'text-amber-300'}`} />
-                        <span className="hidden sm:inline">Auto Focus</span>
+                        <span className="hidden sm:inline">Fokus</span>
+                      </button>
+                    )}
+
+                    {isCameraActive && (
+                      <button
+                        type="button"
+                        onClick={() => setIsHorizontalFlipped(prev => !prev)}
+                        className={`px-2 py-1 rounded-lg backdrop-blur-md border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                          isHorizontalFlipped
+                            ? 'bg-blue-500 text-white border-blue-400'
+                            : 'bg-slate-900/80 text-white border-white/10 hover:bg-slate-800'
+                        }`}
+                        title="Balik Orientasi Horizontal (gunakan jika kamera laptop menampilkan gambar terbalik/mirror)"
+                      >
+                        <FlipHorizontal2 className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Balik</span>
                       </button>
                     )}
 
@@ -1186,7 +1219,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                   </div>
                 )}
 
-                {/* 3b. Bottom Live Camera Control Strip (Zoom + Jepret & Scan QR Shutter) */}
+                {/* 3b. Bottom Live Camera Control Strip (Zoom + Automatic Direct Live Scan Indicator) */}
                 {isCameraActive && (
                   <div
                     onClick={e => e.stopPropagation()}
@@ -1216,23 +1249,13 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleCaptureAndScanSnapshot}
-                      disabled={isCapturingSnapshot}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-lg cursor-pointer transition-all"
-                      title="Ambil foto tajam dan pindai QR Code tercetak secara mendalam"
-                    >
-                      {isCapturingSnapshot ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Aperture className="w-3.5 h-3.5" />
-                      )}
-                      <span>{isCapturingSnapshot ? 'Memindai...' : 'Jepret & Scan QR'}</span>
-                    </button>
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-md border border-emerald-400/30 text-[11px] font-semibold text-emerald-300">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Scan Otomatis Langsung · Arahkan ke QR</span>
+                    </div>
 
                     <span className="hidden sm:inline-block text-[10px] font-medium text-slate-200 bg-slate-950/75 px-2.5 py-1 rounded-full backdrop-blur-xs border border-white/10">
-                      Tap layar untuk Auto Focus
+                      Tap layar untuk fokus
                     </span>
                   </div>
                 )}
