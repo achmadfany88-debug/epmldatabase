@@ -1130,7 +1130,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ? await AuthService.hasActiveSupabaseSession()
         : false;
 
-      if (hasSupabaseSession && isSuperAdmin) {
+      if (isSupabaseConfigured()) {
+        if (!hasSupabaseSession) {
+          setUserFormError(
+            'Sesi login Supabase Auth Anda belum aktif. Silakan keluar (Logout) lalu masuk kembali menggunakan Email & Password Super Admin Supabase agar akun baru langsung terdaftar ke Supabase.'
+          );
+          return;
+        }
+
+        if (!isSuperAdmin) {
+          setUserFormError('Hanya akun Super Admin aktif yang dapat menambah atau mengubah akun Supabase Auth.');
+          return;
+        }
+
         const edgeRes = await AuthService.adminManageUser({
           action: isEditingAuthUser ? 'UPDATE' : 'CREATE',
           userId: isEditingAuthUser ? existingUser!.id : undefined,
@@ -1170,20 +1182,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           return;
         }
 
-        // If Edge Function IS deployed and returned a real business/auth error, show it immediately and keep modal open
-        if (!edgeRes.functionNotDeployed) {
-          setUserFormError(edgeRes.error || 'Gagal menyimpan akun di Supabase Auth.');
-          return;
+        // Keep modal open and show the EXACT diagnostic error so nothing silently saves only locally
+        const exactError = edgeRes.error || 'Gagal menyimpan akun di Supabase Auth.';
+        setUserFormError(exactError);
+        if (edgeRes.functionNotDeployed) {
+          setEdgeFunctionNotice(exactError);
         }
-
-        // Edge Function not yet deployed: inform Super Admin clearly while saving fallback metadata locally
-        setEdgeFunctionNotice(
-          'Edge Function "admin-manage-user" belum di-deploy ke proyek Supabase Anda. Jalankan perintah "supabase functions deploy admin-manage-user" di terminal proyek sekali saja agar akun baru otomatis terdaftar ke Supabase Auth, Storage & realtime lintas perangkat.'
-        );
-      } else if (isSupabaseConfigured() && !hasSupabaseSession) {
-        setEdgeFunctionNotice(
-          'Anda sedang masuk tanpa sesi Supabase Auth aktif. Login menggunakan email & password Super Admin Supabase agar akun baru langsung terdaftar ke Supabase Auth.'
-        );
+        return;
       }
 
       // 2. Fallback local/metadata path (used when Supabase offline or Edge Function not deployed yet)
@@ -3524,21 +3529,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             onClick={() => handleToggleVerification(user.id)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                              user.isEmailVerified
+                              !user.isEmailVerified
+                                ? 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                                : isAuthLinked
                                 ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800/70'
-                                : 'bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800/70'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70'
                             }`}
-                            title="Klik untuk mengaktifkan / menonaktifkan status login akun"
+                            title={
+                              !isAuthLinked
+                                ? 'Akun ini masih tersimpan lokal dan belum terdaftar di Supabase Auth. Klik Edit lalu simpan password (min. 8 karakter) untuk mendaftarkannya ke Supabase.'
+                                : 'Klik untuk mengaktifkan / menonaktifkan status login akun'
+                            }
                           >
-                            {user.isEmailVerified ? (
+                            {!user.isEmailVerified ? (
+                              <>
+                                <UserX className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                <span>Non-aktif</span>
+                              </>
+                            ) : isAuthLinked ? (
                               <>
                                 <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                 <span>Aktif (Siap Login)</span>
                               </>
                             ) : (
                               <>
-                                <UserX className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                <span>Non-aktif</span>
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                <span>Belum di Supabase</span>
                               </>
                             )}
                           </button>

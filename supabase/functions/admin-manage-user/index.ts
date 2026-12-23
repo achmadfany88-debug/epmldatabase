@@ -66,11 +66,16 @@ function isAllowedOrigin(origin: string | null): boolean {
   return false;
 }
 
-function buildCorsHeaders(origin: string | null): Record<string, string> {
+function buildCorsHeaders(origin: string | null, reqHeaders?: Headers): Record<string, string> {
+  const requestedHeaders = reqHeaders?.get('Access-Control-Request-Headers');
+  const allowHeaders = requestedHeaders
+    ? requestedHeaders
+    : 'authorization, x-client-info, apikey, content-type, x-supabase-api-version, x-supabase-client-platform';
+
   const headers: Record<string, string> = {
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': allowHeaders,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Vary': 'Origin',
+    'Vary': 'Origin, Access-Control-Request-Headers',
     'Content-Type': 'application/json'
   };
   if (origin && isAllowedOrigin(origin)) {
@@ -152,7 +157,7 @@ Deno.serve(async (req: Request) => {
   const origin = req.headers.get('Origin');
 
   if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
+    return new Response(null, { status: 204, headers: buildCorsHeaders(origin, req.headers) });
   }
 
   if (req.method !== 'POST') {

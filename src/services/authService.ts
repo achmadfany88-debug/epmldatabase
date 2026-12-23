@@ -425,10 +425,15 @@ export class AuthService {
         if (resp && typeof resp.clone === 'function') {
           statusCode = resp.status;
           try {
-            const parsed = (await resp.clone().json()) as { error?: string };
-            if (parsed?.error) serverError = parsed.error;
+            const parsed = (await resp.clone().json()) as { error?: string; message?: string; msg?: string };
+            serverError = parsed?.error || parsed?.message || parsed?.msg || '';
           } catch {
-            // Non-JSON response
+            try {
+              const txt = (await resp.clone().text()).trim();
+              if (txt) serverError = txt.slice(0, 220);
+            } catch {
+              // ignore body read error
+            }
           }
         }
 
@@ -438,13 +443,25 @@ export class AuthService {
           errAny?.name === 'FunctionsFetchError' ||
           /Failed to send a request to the Edge Function|NOT_FOUND|Function not found/i.test(rawMsg);
 
+        let friendlyError = serverError || formatSupabaseError(error, 'Gagal mengelola akun di Supabase Auth.');
+        if (statusCode === 401 && !serverError) {
+          friendlyError =
+            'Ditolak Supabase (HTTP 401). Coba nonaktifkan "Verify JWT" pada pengaturan Edge Function admin-manage-user di Dashboard Supabase (kode di dalamnya tetap memverifikasi sesi & peran Super Admin), atau login ulang sebagai Super Admin.';
+        } else if (statusCode === 404) {
+          friendlyError =
+            'Fungsi "admin-manage-user" belum ditemukan (HTTP 404). Pastikan nama Edge Function di Dashboard Supabase persis: admin-manage-user.';
+        } else if (errAny?.name === 'FunctionsFetchError') {
+          friendlyError =
+            'Tidak bisa menghubungi Edge Function "admin-manage-user" (kemungkinan belum ter-deploy dengan nama tepat "admin-manage-user" atau terblokir CORS). Pastikan nama function & kode sudah di-deploy.';
+        } else if (statusCode) {
+          friendlyError = `[HTTP ${statusCode}] ${friendlyError}`;
+        }
+
         return {
           success: false,
           statusCode,
           functionNotDeployed: isNotDeployed,
-          error: isNotDeployed
-            ? 'Fungsi server "admin-manage-user" belum di-deploy ke proyek Supabase Anda.'
-            : serverError || formatSupabaseError(error, 'Gagal mengelola akun di Supabase Auth.')
+          error: friendlyError
         };
       }
 
@@ -471,7 +488,7 @@ export class AuthService {
         success: false,
         functionNotDeployed: isNotDeployed,
         error: isNotDeployed
-          ? 'Tidak dapat menjangkau Edge Function "admin-manage-user" di Supabase.'
+          ? `Tidak dapat menjangkau Edge Function "admin-manage-user" (${msg}).`
           : msg
       };
     }
