@@ -447,6 +447,31 @@ export class AuthService {
         if (statusCode === 401 && !serverError) {
           friendlyError =
             'Ditolak Supabase (HTTP 401). Coba nonaktifkan "Verify JWT" pada pengaturan Edge Function admin-manage-user di Dashboard Supabase (kode di dalamnya tetap memverifikasi sesi & peran Super Admin), atau login ulang sebagai Super Admin.';
+        } else if (statusCode === 403) {
+          try {
+            const { data: authInfo } = await supabase.auth.getUser();
+            const uid = authInfo?.user?.id;
+            const uemail = authInfo?.user?.email || '-';
+            if (uid) {
+              const { data: myProf, error: myProfErr } = await supabase
+                .from('user_profiles')
+                .select('id, email, role, is_active')
+                .eq('id', uid)
+                .maybeSingle();
+
+              if (myProfErr) {
+                friendlyError = `[HTTP 403] Login sebagai "${uemail}". Gagal membaca user_profiles: ${myProfErr.message} (${myProfErr.code || 'ERR'}).`;
+              } else if (!myProf) {
+                friendlyError = `[HTTP 403] Login sebagai "${uemail}" (ID: ${uid}), tetapi baris profilnya BELUM ADA di tabel public.user_profiles Supabase.`;
+              } else {
+                friendlyError = `[HTTP 403] Login sebagai "${uemail}" | Role di Supabase: "${myProf.role}" | is_active: ${String(myProf.is_active)}. ${serverError || ''}`.trim();
+              }
+            } else {
+              friendlyError = `[HTTP 403] ${friendlyError}`;
+            }
+          } catch {
+            friendlyError = `[HTTP 403] ${friendlyError}`;
+          }
         } else if (statusCode === 404) {
           friendlyError =
             'Fungsi "admin-manage-user" belum ditemukan (HTTP 404). Pastikan nama Edge Function di Dashboard Supabase persis: admin-manage-user.';

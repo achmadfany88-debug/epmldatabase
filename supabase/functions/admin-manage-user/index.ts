@@ -17,7 +17,7 @@
  * - APP_PUBLIC_ORIGIN (comma-separated allowed origins)
  */
 
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const VALID_ROLES = [
   'Super Admin',
@@ -222,7 +222,9 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(
         {
           success: false,
-          error: `Profil akun "${callerAuth.user.email || callerAuth.user.id}" belum ada di tabel public.user_profiles Supabase.`
+          error: callerProfileErr
+            ? `Gagal memverifikasi profil "${callerAuth.user.email || callerAuth.user.id}" di user_profiles: ${callerProfileErr.message} (${callerProfileErr.code || 'ERR'}).`
+            : `Profil akun "${callerAuth.user.email || callerAuth.user.id}" belum ada di tabel public.user_profiles Supabase.`
         },
         403,
         origin
