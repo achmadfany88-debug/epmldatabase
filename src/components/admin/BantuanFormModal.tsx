@@ -59,8 +59,57 @@ import {
   Coins,
   QrCode,
   FolderOpen,
-  ExternalLink
+  ExternalLink,
+  Calendar
 } from 'lucide-react';
+
+const isoToDdMmYyyy = (iso?: string): string => {
+  if (!iso) return '';
+  const trimmed = iso.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const dmyMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmyMatch) return trimmed;
+  return '';
+};
+
+const ddMmYyyyToIso = (value: string): string | null => {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const dmy = trimmed.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (dmy) {
+    const day = parseInt(dmy[1], 10);
+    const month = parseInt(dmy[2], 10);
+    const year = parseInt(dmy[3], 10);
+    if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const probe = new Date(year, month - 1, day);
+    if (
+      probe.getFullYear() !== year ||
+      probe.getMonth() !== month - 1 ||
+      probe.getDate() !== day
+    ) {
+      return null;
+    }
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  const iso = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return trimmed;
+  return null;
+};
+
+const formatDdMmYyyyInput = (nextRaw: string, prevRaw: string): string => {
+  if (nextRaw.length < prevRaw.length) {
+    return nextRaw.replace(/[^0-9/]/g, '').slice(0, 10);
+  }
+  const digits = nextRaw.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+};
 
 interface BantuanFormModalProps {
   isOpen: boolean;
@@ -84,7 +133,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       namaPenerima: '',
       picAsesmen: actorName || 'Dimas Wicaksono, S.E.',
       kategoriInisiatif: 'BI Driven',
-      statusAsesmen: 'Disetujui',
+      statusAsesmen: 'Asesmen',
       alamat: '',
       kabupatenKota: 'Kota Surabaya',
       latitude: -7.2575,
@@ -100,13 +149,14 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       vendorPenyedia: '',
       hargaSatuan: 0,
       nominalBantuan: 0,
-      statusTahap: 'Pengadaan',
+      statusTahap: 'Asesmen',
       statusPembayaranVendor: 'Belum Dibayar',
       statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
       catatanKondisiFisik: '',
-      tanggalPenyaluran: new Date().toISOString().slice(0, 10),
+      tanggalPencatatan: new Date().toISOString().slice(0, 10),
+      tanggalPenyaluran: '',
       tanggalJadwalMonitoring: '',
-      triwulan: 'Q2',
+      triwulan: '',
       tahun: activeYr,
       fotoPenerimaUrl: '',
       buktiPenyaluranVendorUrl: '',
@@ -114,6 +164,12 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       fotoMonitoringUrl: ''
     };
   });
+
+  const [tanggalPencatatanInput, setTanggalPencatatanInput] = useState<string>(() =>
+    isoToDdMmYyyy(new Date().toISOString().slice(0, 10))
+  );
+  const [tanggalPenyaluranInput, setTanggalPenyaluranInput] = useState<string>('');
+  const [dateFieldErrors, setDateFieldErrors] = useState<{ pencatatan?: string; penyaluran?: string }>({});
 
   const [vendorItems, setVendorItems] = useState<ItemBarangVendor[]>([]);
 
@@ -152,6 +208,18 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     catatan?: string;
     items: FormVendorItem[];
   }
+
+  const [prognosaItems, setPrognosaItems] = useState<FormVendorItem[]>([
+    {
+      id: `prg-${Date.now()}-1`,
+      namaBarang: 'Personal Computer / Laptop',
+      spesifikasi: '',
+      qty: '',
+      satuan: 'Unit',
+      hargaSatuan: ''
+    }
+  ]);
+  const [transitionNotice, setTransitionNotice] = useState<string>('');
 
   const [rekananVendors, setRekananVendors] = useState<FormRekananVendor[]>([
     {
@@ -194,7 +262,17 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     setRegisteredVendors(StorageService.getVendors());
 
     if (initialItem) {
-      setFormData(initialItem);
+      const initialRecordDate =
+        initialItem.tanggalPencatatan ||
+        (initialItem.createdAt ? initialItem.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10));
+      setFormData({
+        ...initialItem,
+        tanggalPencatatan: initialRecordDate,
+        triwulan: initialItem.triwulan || ''
+      });
+      setTanggalPencatatanInput(isoToDdMmYyyy(initialRecordDate));
+      setTanggalPenyaluranInput(isoToDdMmYyyy(initialItem.tanggalPenyaluran));
+      setDateFieldErrors({});
       setVendorItems(initialItem.daftarBarangVendor || []);
 
       // Initialize photo lists (up to 7 photos per category)
@@ -236,8 +314,12 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         setSpesifikasiList(specs);
       }
 
-      // Initialize multi-vendor list with nested items
-      if (initialItem.daftarVendor && initialItem.daftarVendor.length > 0) {
+      setTransitionNotice('');
+
+      // Initialize Prognosa items vs Multi-Vendor list with nested items
+      const isInitialApproved = (initialItem.statusAsesmen || 'Disetujui') === 'Disetujui';
+
+      if (initialItem.daftarVendor && initialItem.daftarVendor.length > 0 && isInitialApproved) {
         const mappedVendors: FormRekananVendor[] = initialItem.daftarVendor.map((v, vIdx) => {
           let vItems: FormVendorItem[] = [];
           if (v.items && v.items.length > 0) {
@@ -251,11 +333,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             }));
           } else if (vIdx === 0 && initialItem.daftarBarangVendor && initialItem.daftarBarangVendor.length > 0) {
             vItems = initialItem.daftarBarangVendor.map((it, itmIdx) => ({
-              id: `itm-${vIdx}-${itmIdx}`,
+              id: it.id || `itm-${vIdx}-${itmIdx}`,
               namaBarang: it.namaBarang,
               spesifikasi: it.spesifikasi || '',
               qty: it.qty,
-              satuan: 'Unit',
+              satuan: it.satuan || 'Unit',
               hargaSatuan: it.hargaSatuan
             }));
           } else {
@@ -283,15 +365,30 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           };
         });
         setRekananVendors(mappedVendors);
-      } else if (initialItem.vendorPenyedia) {
+        const flattened = mappedVendors.flatMap(v => v.items);
+        setPrognosaItems(
+          flattened.length > 0
+            ? flattened.map((it, idx) => ({ ...it, id: it.id || `prg-${Date.now()}-${idx}` }))
+            : [
+                {
+                  id: `prg-${Date.now()}-1`,
+                  namaBarang: jenisArr[0] || 'Personal Computer / Laptop',
+                  spesifikasi: '',
+                  qty: '',
+                  satuan: 'Unit',
+                  hargaSatuan: ''
+                }
+              ]
+        );
+      } else if (initialItem.vendorPenyedia && isInitialApproved) {
         let vItems: FormVendorItem[] = [];
         if (initialItem.daftarBarangVendor && initialItem.daftarBarangVendor.length > 0) {
           vItems = initialItem.daftarBarangVendor.map((it, itmIdx) => ({
-            id: `itm-0-${itmIdx}`,
+            id: it.id || `itm-0-${itmIdx}`,
             namaBarang: it.namaBarang,
             spesifikasi: it.spesifikasi || '',
             qty: it.qty,
-            satuan: 'Unit',
+            satuan: it.satuan || 'Unit',
             hargaSatuan: it.hargaSatuan
           }));
         } else {
@@ -319,37 +416,60 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             items: vItems
           }
         ]);
+        setPrognosaItems(vItems.map((it, idx) => ({ ...it, id: it.id || `prg-${Date.now()}-${idx}` })));
       } else {
+        // Initial record is in Prognosa mode (Asesmen / Menunggu Tindak Lanjut / Ditolak) or has no vendor yet
+        const loadedPrognosaItems: FormVendorItem[] =
+          initialItem.daftarBarangVendor && initialItem.daftarBarangVendor.length > 0
+            ? initialItem.daftarBarangVendor.map((it, idx) => ({
+                id: it.id || `prg-${Date.now()}-${idx}`,
+                namaBarang: it.namaBarang || jenisArr[0] || 'Barang Bantuan',
+                spesifikasi: it.spesifikasi || '',
+                qty: it.qty ?? '',
+                satuan: it.satuan || initialItem.satuan || 'Unit',
+                hargaSatuan: it.hargaSatuan ?? ''
+              }))
+            : [
+                {
+                  id: `prg-${Date.now()}-1`,
+                  namaBarang: jenisArr[0] || 'Personal Computer / Laptop',
+                  spesifikasi: initialItem.detailBantuan || '',
+                  qty: initialItem.qty || '',
+                  satuan: initialItem.satuan || 'Unit',
+                  hargaSatuan: initialItem.hargaSatuan || ''
+                }
+              ];
+
+        setPrognosaItems(loadedPrognosaItems);
         setRekananVendors([
           {
             id: `vnd-${Date.now()}-1`,
-            namaVendor: '',
+            namaVendor: isInitialApproved ? (initialItem.vendorPenyedia || '') : '',
             kategoriPengadaan: [...jenisArr],
             kontak: '',
             pic: '',
             kategoriPajak: 'PKP',
             catatan: '',
-            items: [
-              {
-                id: `itm-${Date.now()}-1`,
-                namaBarang: jenisArr[0] || 'Personal Computer / Laptop',
-                spesifikasi: '',
-                qty: '',
-                satuan: 'Unit',
-                hargaSatuan: ''
-              }
-            ]
+            items: loadedPrognosaItems.map((it, idx) => ({
+              ...it,
+              id: `itm-${Date.now()}-${idx}`
+            }))
           }
         ]);
       }
     } else {
       const activeYr = getActiveBudgetYear();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      setTransitionNotice('');
+      setDateFieldErrors({});
+      setTanggalPencatatanInput(isoToDdMmYyyy(todayIso));
+      setTanggalPenyaluranInput('');
       setFormData({
         id: `EPML-JTM-${activeYr}-${Math.floor(100 + Math.random() * 900)}`,
         namaPenerima: '',
         picAsesmen: actorName || 'Dimas Wicaksono, S.E.',
         kategoriInisiatif: 'BI Driven',
-        statusAsesmen: 'Disetujui',
+        statusAsesmen: 'Asesmen',
         alamat: '',
         kabupatenKota: 'Kota Surabaya',
         latitude: -7.2575,
@@ -365,13 +485,14 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         vendorPenyedia: '',
         hargaSatuan: 0,
         nominalBantuan: 0,
-        statusTahap: 'Pengadaan',
+        statusTahap: 'Asesmen',
         statusPembayaranVendor: 'Belum Dibayar',
         statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
         catatanKondisiFisik: '',
-        tanggalPenyaluran: new Date().toISOString().slice(0, 10),
+        tanggalPencatatan: todayIso,
+        tanggalPenyaluran: '',
         tanggalJadwalMonitoring: '',
-        triwulan: 'Q2',
+        triwulan: '',
         tahun: activeYr,
         fotoPenerimaUrl: '',
         buktiPenyaluranVendorUrl: '',
@@ -384,6 +505,16 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         {
           jenisBarang: 'Personal Computer / Laptop',
           deskripsi: ''
+        }
+      ]);
+      setPrognosaItems([
+        {
+          id: `prg-${Date.now()}-1`,
+          namaBarang: 'Personal Computer / Laptop',
+          spesifikasi: '',
+          qty: '',
+          satuan: 'Unit',
+          hargaSatuan: ''
         }
       ]);
       setRekananVendors([
@@ -414,30 +545,49 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     }
   }, [initialItem, isOpen, actorName]);
 
-  // Real-time calculated Total Nominal from all vendors and items
+  const isVendorMode = formData.statusAsesmen === 'Disetujui';
+  const isRejectedMode = formData.statusAsesmen === 'Ditolak';
+  const isPrognosaMode = !isVendorMode && !isRejectedMode;
+
+  // Real-time calculated Total Nominal (from Vendor items when Diterima/Disetujui, or Prognosa items when Asesmen/Menunggu Tindak Lanjut)
   const totalNominalBantuan = useMemo(() => {
     let total = 0;
-    rekananVendors.forEach(vnd => {
-      (vnd.items || []).forEach(itm => {
+    if (isVendorMode) {
+      rekananVendors.forEach(vnd => {
+        (vnd.items || []).forEach(itm => {
+          const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 0;
+          const h = typeof itm.hargaSatuan === 'number' ? itm.hargaSatuan : parseInt(String(itm.hargaSatuan), 10) || 0;
+          total += q * h;
+        });
+      });
+    } else {
+      prognosaItems.forEach(itm => {
         const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 0;
         const h = typeof itm.hargaSatuan === 'number' ? itm.hargaSatuan : parseInt(String(itm.hargaSatuan), 10) || 0;
         total += q * h;
       });
-    });
+    }
     return total;
-  }, [rekananVendors]);
+  }, [isVendorMode, rekananVendors, prognosaItems]);
 
-  // Real-time calculated Total QTY from all vendor items
+  // Real-time calculated Total QTY
   const totalQtyBantuan = useMemo(() => {
     let total = 0;
-    rekananVendors.forEach(vnd => {
-      (vnd.items || []).forEach(itm => {
+    if (isVendorMode) {
+      rekananVendors.forEach(vnd => {
+        (vnd.items || []).forEach(itm => {
+          const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 0;
+          total += q;
+        });
+      });
+    } else {
+      prognosaItems.forEach(itm => {
         const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 0;
         total += q;
       });
-    });
+    }
     return total || 1;
-  }, [rekananVendors]);
+  }, [isVendorMode, rekananVendors, prognosaItems]);
 
   if (!isOpen) return null;
 
@@ -481,6 +631,151 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         return [...prev, { jenisBarang: jenis, deskripsi }];
       }
       return prev.map(s => s.jenisBarang === jenis ? { ...s, deskripsi } : s);
+    });
+  };
+
+  // Handle Status Asesmen switch: seamlessly migrate Prognosa <-> Vendor data
+  const handleStatusAsesmenChange = (nextStatus: StatusAsesmen) => {
+    const prevWasApproved = formData.statusAsesmen === 'Disetujui';
+    const nextIsApproved = nextStatus === 'Disetujui';
+
+    if (!prevWasApproved && nextIsApproved) {
+      // Carry over all inputted Prognosa items directly into Vendor #1 and replace Prognosa section
+      const migratedItems: FormVendorItem[] =
+        prognosaItems.length > 0
+          ? prognosaItems.map((it, idx) => ({
+              id: it.id || `itm-${Date.now()}-${idx + 1}`,
+              namaBarang: it.namaBarang,
+              spesifikasi: it.spesifikasi,
+              qty: it.qty,
+              satuan: it.satuan || 'Unit',
+              hargaSatuan: it.hargaSatuan
+            }))
+          : [
+              {
+                id: `itm-${Date.now()}-1`,
+                namaBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
+                spesifikasi: '',
+                qty: '',
+                satuan: 'Unit',
+                hargaSatuan: ''
+              }
+            ];
+
+      setRekananVendors(prev => {
+        if (prev.length === 0) {
+          return [
+            {
+              id: `vnd-${Date.now()}-1`,
+              namaVendor: '',
+              kategoriPengadaan: [...selectedJenisBarang],
+              kontak: '',
+              pic: '',
+              kategoriPajak: 'PKP',
+              catatan: '',
+              items: migratedItems
+            }
+          ];
+        }
+        const first = prev[0];
+        return [
+          {
+            ...first,
+            kategoriPengadaan:
+              first.kategoriPengadaan && first.kategoriPengadaan.length > 0
+                ? first.kategoriPengadaan
+                : [...selectedJenisBarang],
+            items: migratedItems
+          },
+          ...prev.slice(1)
+        ];
+      });
+
+      setFormData(prev => ({
+        ...prev,
+        statusAsesmen: nextStatus,
+        statusTahap: prev.statusTahap === 'Asesmen' ? 'Pengadaan' : prev.statusTahap
+      }));
+      setTransitionNotice(
+        'Status berganti menjadi Diterima / Disetujui: bagian Input Prognosa otomatis digantikan oleh bagian Vendor dan seluruh rincian barang prognosa telah diperbarui ke dalam Vendor Rekanan #1.'
+      );
+      return;
+    }
+
+    if (prevWasApproved && !nextIsApproved) {
+      // Preserve items from Vendor back into Prognosa and hide vendor information
+      const flattenedItems: FormVendorItem[] = rekananVendors.flatMap(v => v.items || []);
+      if (flattenedItems.length > 0) {
+        setPrognosaItems(
+          flattenedItems.map((it, idx) => ({
+            ...it,
+            id: it.id || `prg-${Date.now()}-${idx + 1}`
+          }))
+        );
+      }
+
+      setFormData(prev => ({
+        ...prev,
+        statusAsesmen: nextStatus,
+        statusPembayaranVendor: 'Belum Dibayar',
+        statusTahap: prev.statusTahap === 'Pengadaan' ? 'Asesmen' : prev.statusTahap
+      }));
+      setTransitionNotice('');
+      return;
+    }
+
+    setFormData(prev => ({
+      ...prev,
+      statusAsesmen: nextStatus
+    }));
+  };
+
+  // Prognosa Item Actions (used during Asesmen / Menunggu Tindak Lanjut)
+  const handleAddPrognosaItem = () => {
+    setPrognosaItems(prev => [
+      ...prev,
+      {
+        id: `prg-${Date.now()}-${prev.length + 1}`,
+        namaBarang: selectedJenisBarang[0] || 'Barang Bantuan',
+        spesifikasi: '',
+        qty: '',
+        satuan: 'Unit',
+        hargaSatuan: ''
+      }
+    ]);
+  };
+
+  const handleRemovePrognosaItem = (itemIdx: number) => {
+    setPrognosaItems(prev => {
+      if (prev.length <= 1) {
+        return [
+          {
+            id: `prg-${Date.now()}-1`,
+            namaBarang: '',
+            spesifikasi: '',
+            qty: '',
+            satuan: 'Unit',
+            hargaSatuan: ''
+          }
+        ];
+      }
+      return prev.filter((_, i) => i !== itemIdx);
+    });
+  };
+
+  const handleUpdatePrognosaItem = (
+    itemIdx: number,
+    field: keyof FormVendorItem,
+    value: any
+  ) => {
+    setPrognosaItems(prev => {
+      const next = [...prev];
+      if (!next[itemIdx]) return prev;
+      next[itemIdx] = {
+        ...next[itemIdx],
+        [field]: value
+      };
+      return next;
     });
   };
 
@@ -704,66 +999,136 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     e.preventDefault();
     if (!formData.namaPenerima || !formData.id) return;
 
-    // Collect all vendor items
-    const allVendorItems: ItemBarangVendor[] = [];
-    const cleanedDaftarVendor: RekananVendorBantuan[] = rekananVendors.map(vnd => {
-      const vItems: ItemBarangVendor[] = (vnd.items || []).map(itm => {
+    // Validate flexible dd/mm/yyyy dates when sections 3-6 are visible (non-Ditolak)
+    let resolvedTanggalPencatatan = formData.tanggalPencatatan || new Date().toISOString().slice(0, 10);
+    let resolvedTanggalPenyaluran = formData.tanggalPenyaluran || '';
+
+    if (!isRejectedMode) {
+      const parsedPencatatan = ddMmYyyyToIso(tanggalPencatatanInput);
+      const parsedPenyaluran = ddMmYyyyToIso(tanggalPenyaluranInput);
+      const nextErrors: { pencatatan?: string; penyaluran?: string } = {};
+
+      if (parsedPencatatan === null) {
+        nextErrors.pencatatan = 'Format tanggal harus dd/mm/yyyy yang valid (contoh: 23/12/2026).';
+      }
+      if (parsedPenyaluran === null) {
+        nextErrors.penyaluran = 'Format tanggal harus dd/mm/yyyy yang valid (contoh: 23/12/2026).';
+      }
+
+      if (nextErrors.pencatatan || nextErrors.penyaluran) {
+        setDateFieldErrors(nextErrors);
+        return;
+      }
+
+      setDateFieldErrors({});
+      resolvedTanggalPencatatan = parsedPencatatan || new Date().toISOString().slice(0, 10);
+      resolvedTanggalPenyaluran = parsedPenyaluran || '';
+    }
+
+    // Collect items according to active status mode:
+    // - Ditolak -> Only Section 1 & 2 recorded (no items, no vendor, nominal 0)
+    // - Disetujui (Diterima) -> Vendor mode (replaces Prognosa, stores real vendor data)
+    // - Asesmen / Menunggu Tindak Lanjut -> Prognosa mode (no vendor information)
+    const allItems: ItemBarangVendor[] = [];
+    let cleanedDaftarVendor: RekananVendorBantuan[] = [];
+    let vendorSummary = '';
+    let primarySatuan = formData.satuan || 'Unit';
+
+    if (isRejectedMode) {
+      cleanedDaftarVendor = [];
+      vendorSummary = '';
+      primarySatuan = formData.satuan || 'Unit';
+    } else if (isVendorMode) {
+      cleanedDaftarVendor = rekananVendors.map(vnd => {
+        const vItems: ItemBarangVendor[] = (vnd.items || []).map(itm => {
+          const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 1;
+          const h = typeof itm.hargaSatuan === 'number' ? itm.hargaSatuan : parseInt(String(itm.hargaSatuan), 10) || 0;
+          const itemObj: ItemBarangVendor = {
+            id: itm.id,
+            namaBarang: itm.namaBarang || (vnd.kategoriPengadaan && vnd.kategoriPengadaan[0]) || 'Barang Bantuan',
+            spesifikasi: itm.spesifikasi || '',
+            qty: q,
+            satuan: itm.satuan || 'Unit',
+            hargaSatuan: h,
+            subtotal: q * h
+          };
+          allItems.push(itemObj);
+          return itemObj;
+        });
+
+        const vNominal = vItems.reduce((acc, curr) => acc + (curr.qty * curr.hargaSatuan), 0);
+        return {
+          id: vnd.id,
+          namaVendor: vnd.namaVendor,
+          kategoriPengadaan: vnd.kategoriPengadaan,
+          kontak: vnd.kontak,
+          pic: vnd.pic,
+          kategoriPajak: vnd.kategoriPajak,
+          nominalAlokasi: vNominal,
+          items: vItems,
+          catatan: vnd.catatan
+        };
+      });
+
+      const validVendorNames = rekananVendors
+        .map(v => v.namaVendor.trim())
+        .filter(Boolean);
+      vendorSummary = validVendorNames.length > 0
+        ? validVendorNames.join(', ')
+        : (formData.vendorPenyedia || 'Belum Ditentukan');
+      primarySatuan = rekananVendors[0]?.items[0]?.satuan || formData.satuan || 'Unit';
+    } else {
+      // Prognosa mode: save item breakdown (Nama Barang, Spesifikasi, QTY, Satuan, Harga Satuan) WITHOUT vendor info
+      prognosaItems.forEach(itm => {
         const q = typeof itm.qty === 'number' ? itm.qty : parseInt(String(itm.qty), 10) || 1;
         const h = typeof itm.hargaSatuan === 'number' ? itm.hargaSatuan : parseInt(String(itm.hargaSatuan), 10) || 0;
-        const itemObj: ItemBarangVendor = {
+        allItems.push({
           id: itm.id,
-          namaBarang: itm.namaBarang || (vnd.kategoriPengadaan && vnd.kategoriPengadaan[0]) || 'Barang Bantuan',
+          namaBarang: itm.namaBarang || selectedJenisBarang[0] || 'Barang Bantuan',
           spesifikasi: itm.spesifikasi || '',
           qty: q,
           satuan: itm.satuan || 'Unit',
           hargaSatuan: h,
           subtotal: q * h
-        };
-        allVendorItems.push(itemObj);
-        return itemObj;
+        });
       });
+      cleanedDaftarVendor = [];
+      vendorSummary = '';
+      primarySatuan = prognosaItems[0]?.satuan || formData.satuan || 'Unit';
+    }
 
-      const vNominal = vItems.reduce((acc, curr) => acc + (curr.qty * curr.hargaSatuan), 0);
-      return {
-        id: vnd.id,
-        namaVendor: vnd.namaVendor,
-        kategoriPengadaan: vnd.kategoriPengadaan,
-        kontak: vnd.kontak,
-        pic: vnd.pic,
-        kategoriPajak: vnd.kategoriPajak,
-        nominalAlokasi: vNominal,
-        items: vItems,
-        catatan: vnd.catatan
-      };
-    });
-
-    // Build compound detailBantuan from individual specifications
+    // Build clean detailBantuan directly from actual item names & specifications (without "[Peralatan Lainnya]:" prefix)
     let combinedDetailBantuan = formData.detailBantuan || '';
-    if (formData.bentukBantuan === 'Barang' && spesifikasiList.length > 0) {
+    if (allItems.length > 0) {
+      combinedDetailBantuan = allItems
+        .map(it => {
+          const nama = (it.namaBarang || '').trim();
+          const spek = (it.spesifikasi || '').trim();
+          if (nama && spek) return `${nama} — ${spek}`;
+          return nama || spek;
+        })
+        .filter(Boolean)
+        .join('; ');
+    } else if (formData.bentukBantuan === 'Barang' && spesifikasiList.length > 0) {
       const details = spesifikasiList
-        .filter(s => s.deskripsi && s.deskripsi.trim().length > 0)
-        .map(s => `[${s.jenisBarang}]: ${s.deskripsi.trim()}`);
+        .map(s => (s.deskripsi || '').trim())
+        .filter(desc => desc.length > 0);
       if (details.length > 0) {
         combinedDetailBantuan = details.join('; ');
       } else {
-        combinedDetailBantuan = spesifikasiList.map(s => s.jenisBarang).join(', ');
+        const nonGenericJenis = spesifikasiList
+          .map(s => s.jenisBarang)
+          .filter(j => j !== 'Peralatan Lainnya');
+        combinedDetailBantuan = nonGenericJenis.join(', ');
       }
     }
-
-    // Build string representation of vendors for backward compatibility
-    const validVendorNames = rekananVendors
-      .map(v => v.namaVendor.trim())
-      .filter(Boolean);
-    const vendorSummary = validVendorNames.length > 0 
-      ? validVendorNames.join(', ') 
-      : (formData.vendorPenyedia || 'Belum Ditentukan');
 
     const payload: BantuanItem = {
       id: formData.id!,
       namaPenerima: formData.namaPenerima!,
       picAsesmen: formData.picAsesmen || actorName,
       kategoriInisiatif: (formData.kategoriInisiatif as KategoriSumberBantuan) || 'BI Driven',
-      statusAsesmen: (formData.statusAsesmen as StatusAsesmen) || 'Disetujui',
+      statusAsesmen: (formData.statusAsesmen as StatusAsesmen) || 'Asesmen',
       alamat: formData.alamat || '',
       kabupatenKota: formData.kabupatenKota || 'Kota Surabaya',
       latitude: Number(formData.latitude) || -7.2575,
@@ -775,21 +1140,28 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       jenisBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
       daftarJenisBarang: selectedJenisBarang,
       spesifikasiBarangList: spesifikasiList,
-      detailBantuan: combinedDetailBantuan,
-      qty: totalQtyBantuan,
-      satuan: (rekananVendors[0]?.items[0]?.satuan) || formData.satuan || 'Unit',
+      detailBantuan: isRejectedMode ? (formData.detailBantuan || 'Permohonan Ditolak pada Tahap Asesmen') : combinedDetailBantuan,
+      qty: isRejectedMode ? 1 : totalQtyBantuan,
+      satuan: primarySatuan,
       vendorPenyedia: vendorSummary,
       daftarVendor: cleanedDaftarVendor,
-      daftarBarangVendor: allVendorItems,
-      hargaSatuan: allVendorItems[0]?.hargaSatuan || 0,
-      nominalBantuan: totalNominalBantuan,
-      statusTahap: (formData.statusTahap as StatusTahap) || 'Pengadaan',
-      statusPembayaranVendor: (formData.statusPembayaranVendor as StatusPembayaranVendor) || 'Belum Dibayar',
-      statusKondisiFisik: (formData.statusKondisiFisik as StatusKondisiFisik) || 'Belum Diterima / Tahap Asesmen',
+      daftarBarangVendor: allItems,
+      hargaSatuan: isRejectedMode ? 0 : (allItems[0]?.hargaSatuan || 0),
+      nominalBantuan: isRejectedMode ? 0 : totalNominalBantuan,
+      statusTahap: isRejectedMode
+        ? 'Asesmen'
+        : ((formData.statusTahap as StatusTahap) || (isVendorMode ? 'Pengadaan' : 'Asesmen')),
+      statusPembayaranVendor: isVendorMode
+        ? ((formData.statusPembayaranVendor as StatusPembayaranVendor) || 'Belum Dibayar')
+        : 'Belum Dibayar',
+      statusKondisiFisik: isRejectedMode
+        ? 'Belum Diterima / Tahap Asesmen'
+        : ((formData.statusKondisiFisik as StatusKondisiFisik) || 'Belum Diterima / Tahap Asesmen'),
       catatanKondisiFisik: formData.catatanKondisiFisik || '',
-      tanggalPenyaluran: formData.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
-      tanggalJadwalMonitoring: formData.tanggalJadwalMonitoring || '',
-      triwulan: (formData.triwulan as 'Q1' | 'Q2' | 'Q3' | 'Q4') || 'Q2',
+      tanggalPencatatan: resolvedTanggalPencatatan,
+      tanggalPenyaluran: isRejectedMode ? '' : resolvedTanggalPenyaluran,
+      tanggalJadwalMonitoring: isRejectedMode ? '' : (formData.tanggalJadwalMonitoring || ''),
+      triwulan: isRejectedMode ? '' : ((formData.triwulan as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '') || ''),
       tahun: Number(formData.tahun) || new Date().getFullYear(),
       fotoPenerimaUrl: fotoPenerimaList[0] || formData.fotoPenerimaUrl || '',
       fotoPenerimaList: fotoPenerimaList,
@@ -964,18 +1336,25 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Status Asesmen
+                  Status Asesmen *
                 </label>
                 <select
                   value={formData.statusAsesmen}
-                  onChange={e => setFormData({ ...formData, statusAsesmen: e.target.value as StatusAsesmen })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                  onChange={e => handleStatusAsesmenChange(e.target.value as StatusAsesmen)}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold"
                 >
-                  <option value="Asesmen">Asesmen</option>
-                  <option value="Disetujui">Disetujui</option>
+                  <option value="Asesmen">Asesmen (Input Prognosa)</option>
+                  <option value="Menunggu Tindak Lanjut">Menunggu Tindak Lanjut (Input Prognosa)</option>
+                  <option value="Disetujui">Diterima / Disetujui (Input Vendor)</option>
                   <option value="Ditolak">Ditolak</option>
-                  <option value="Menunggu Tindak Lanjut">Menunggu Tindak Lanjut</option>
                 </select>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                  {isVendorMode
+                    ? 'Mode Vendor aktif: lengkapi data rekanan & pengadaan.'
+                    : isRejectedMode
+                    ? 'Status Ditolak: pencatatan hanya sampai poin 2 (Identitas & Lokasi).'
+                    : 'Mode Prognosa aktif: tanpa informasi vendor hingga status Diterima.'}
+                </p>
               </div>
 
               <div>
@@ -1088,15 +1467,31 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             </div>
           </div>
 
+          {isRejectedMode ? (
+            <div className="p-4 rounded-xl bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/70 flex items-start gap-3">
+              <Info className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-red-900 dark:text-red-200 space-y-0.5">
+                <p className="font-bold">Status Asesmen: Ditolak</p>
+                <p className="text-[11px] leading-relaxed text-red-800/90 dark:text-red-300/90">
+                  Karena permohonan berstatus <strong>Ditolak</strong>, form pencatatan hanya memerlukan poin <strong>1 (Identitas Bantuan &amp; Status Asesmen)</strong> dan poin <strong>2 (Lokasi &amp; Geo-Tagging)</strong>. Bagian rincian barang, distribusi, dokumentasi, dan QR Code tidak perlu diisi.
+                </p>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* SECTION 3: RINCIAN BANTUAN & VENDOR PENYEDIA */}
           <div className="space-y-5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
               <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-400 flex items-center gap-1.5">
                 <Layers className="w-4 h-4" />
-                <span>3. Rincian Bantuan, Spesifikasi Barang & Rekanan Vendor</span>
+                <span>
+                  {isVendorMode
+                    ? '3. Rincian Bantuan, Spesifikasi Barang & Rekanan Vendor'
+                    : '3. Rincian Bantuan, Spesifikasi & Input Prognosa (Estimasi Awal)'}
+                </span>
               </h4>
               <span className="text-[11px] text-slate-500 font-medium">
-                Dukungan Multi-Item & Multi-Vendor
+                {isVendorMode ? 'Dukungan Multi-Item & Multi-Vendor' : 'Tanpa Informasi Vendor (Tahap Prognosa)'}
               </span>
             </div>
 
@@ -1231,11 +1626,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                         {/* Dedicated Textarea for this item */}
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Kolom Deskripsi & Spesifikasi Lengkap ({jenis}) *
+                            Kolom Deskripsi & Spesifikasi Lengkap ({jenis}) {isVendorMode ? '*' : '(Opsional)'}
                           </label>
                           <textarea
                             rows={2}
-                            required
+                            required={isVendorMode}
                             placeholder={`Tuliskan rincian spesifikasi untuk ${jenis}: merek, seri, tipe processor/RAM, spesifikasi mesin, kapasitas, dimensi atau nomor seri...`}
                             value={itemSpec.deskripsi}
                             onChange={e => handleUpdateSpesifikasi(jenis, e.target.value)}
@@ -1263,8 +1658,159 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
               </div>
             )}
 
-            {/* Row 4: Multi-Vendor Section with Category Matching */}
+            {/* Row 4: Conditional PROGNOSA Section (Asesmen / Menunggu Tindak Lanjut) OR Multi-Vendor Section (Diterima / Disetujui) */}
+            {isPrognosaMode ? (
+              <div className="p-4 bg-amber-50/70 dark:bg-amber-950/20 rounded-xl border border-amber-200 dark:border-amber-800/70 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-amber-950 dark:text-amber-200 flex items-center gap-1.5">
+                      <Package className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                      <span>
+                        Input Prognosa Bantuan — Estimasi Biaya Awal ({formData.statusAsesmen})
+                      </span>
+                    </span>
+                    <p className="text-[11px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">
+                      Inputkan Nama Barang, Spesifikasi, QTY, Satuan, dan Harga Satuan untuk perhitungan otomatis Total Prognosa. Informasi Vendor akan muncul otomatis menggantikan bagian ini setelah status diubah menjadi <strong>Diterima / Disetujui</strong>.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleAddPrognosaItem}
+                    className="px-3 py-1.5 text-xs bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Tambah Item Prognosa</span>
+                  </button>
+                </div>
+
+                {/* Prognosa Items List */}
+                <div className="space-y-2 pt-1">
+                  {prognosaItems.map((item, iIdx) => {
+                    const itemQty = typeof item.qty === 'number' ? item.qty : parseInt(String(item.qty), 10) || 0;
+                    const itemHarga = typeof item.hargaSatuan === 'number' ? item.hargaSatuan : parseInt(String(item.hargaSatuan), 10) || 0;
+                    const subtotal = itemQty * itemHarga;
+
+                    return (
+                      <div
+                        key={item.id || iIdx}
+                        className="p-3 rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-white dark:bg-slate-900 shadow-2xs space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          {/* Nama Barang */}
+                          <div className="sm:col-span-3">
+                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              Nama Barang *
+                            </label>
+                            <input
+                              type="text"
+                              required={formData.statusAsesmen !== 'Ditolak'}
+                              placeholder="Contoh: Laptop Core i5 / Mesin Roaster"
+                              value={item.namaBarang}
+                              onChange={e => handleUpdatePrognosaItem(iIdx, 'namaBarang', e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-600"
+                            />
+                          </div>
+
+                          {/* Spesifikasi */}
+                          <div className="sm:col-span-3">
+                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              Spesifikasi
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Merek, tipe, kapasitas, dimensi..."
+                              value={item.spesifikasi || ''}
+                              onChange={e => handleUpdatePrognosaItem(iIdx, 'spesifikasi', e.target.value)}
+                              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-600"
+                            />
+                          </div>
+
+                          {/* QTY */}
+                          <div className="sm:col-span-1">
+                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              QTY *
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="1"
+                              value={item.qty === '' ? '' : item.qty}
+                              onChange={e => {
+                                const raw = e.target.value.replace(/[^0-9]/g, '');
+                                handleUpdatePrognosaItem(iIdx, 'qty', raw === '' ? '' : Number(raw));
+                              }}
+                              className="w-full px-2 py-1.5 text-xs text-center font-semibold rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-600"
+                            />
+                          </div>
+
+                          {/* Satuan */}
+                          <div className="sm:col-span-1">
+                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              Satuan
+                            </label>
+                            <input
+                              type="text"
+                              placeholder="Unit"
+                              value={item.satuan || ''}
+                              onChange={e => handleUpdatePrognosaItem(iIdx, 'satuan', e.target.value)}
+                              className="w-full px-2 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-600"
+                            />
+                          </div>
+
+                          {/* Harga Satuan */}
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                              Harga Satuan (Rp) *
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={item.hargaSatuan === '' ? '' : item.hargaSatuan}
+                              onChange={e => {
+                                const raw = e.target.value.replace(/[^0-9]/g, '');
+                                handleUpdatePrognosaItem(iIdx, 'hargaSatuan', raw === '' ? '' : Number(raw));
+                              }}
+                              className="w-full px-2 py-1.5 text-xs text-right font-medium rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-600 tabular-nums"
+                            />
+                          </div>
+
+                          {/* Subtotal & Delete */}
+                          <div className="sm:col-span-2 flex items-center justify-between gap-1 pt-3 sm:pt-0">
+                            <div className="text-right">
+                              <span className="block text-[9px] text-slate-400">Total Item</span>
+                              <span className="text-xs font-bold text-amber-800 dark:text-amber-300 tabular-nums">
+                                Rp {subtotal.toLocaleString('id-ID')}
+                              </span>
+                            </div>
+
+                            {prognosaItems.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePrognosaItem(iIdx)}
+                                title="Hapus Item Prognosa Ini"
+                                className="p-1 rounded text-red-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
             <div className="p-4 bg-slate-50/90 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-3">
+              {transitionNotice && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{transitionNotice}</span>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
@@ -1538,30 +2084,45 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 ))}
               </div>
             </div>
+            )}
 
-            {/* TOTAL NOMINAL BANTUAN EPML (HANYA TOTAL NOMINAL DI BAGIAN BAWAH) */}
-            <div className="p-4 bg-gradient-to-r from-blue-900 via-blue-950 to-slate-900 text-white rounded-xl shadow-md border border-blue-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+            {/* TOTAL NOMINAL BANTUAN / PROGNOSA EPML */}
+            <div
+              className={`p-4 text-white rounded-xl shadow-md border flex flex-col sm:flex-row items-center justify-between gap-4 ${
+                isVendorMode
+                  ? 'bg-gradient-to-r from-blue-900 via-blue-950 to-slate-900 border-blue-800'
+                  : 'bg-gradient-to-r from-amber-700 via-amber-800 to-slate-900 border-amber-700'
+              }`}
+            >
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0 border border-white/20">
                   <Coins className="w-5 h-5 text-amber-300" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-blue-200">
-                      Total Nominal Bantuan EPML
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-blue-100">
+                      {isVendorMode
+                        ? 'Total Nominal Bantuan EPML (Vendor)'
+                        : 'Total Prognosa Bantuan EPML (Estimasi Awal)'}
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-800/80 text-blue-100">
-                      {rekananVendors.filter(v => v.namaVendor.trim()).length || 1} Rekanan Terlibat • {totalQtyBantuan} Total QTY
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/15 text-white">
+                      {isVendorMode
+                        ? `${rekananVendors.filter(v => v.namaVendor.trim()).length || 1} Rekanan Terlibat • ${totalQtyBantuan} Total QTY`
+                        : `${prognosaItems.length} Item Prognosa • ${totalQtyBantuan} Total QTY`}
                     </span>
                   </div>
-                  <p className="text-[11px] text-blue-200/80 mt-0.5">
-                    Dihitung otomatis dari akumulasi seluruh item barang dan pengadaan yang disediakan oleh rekanan vendor di atas.
+                  <p className="text-[11px] text-white/80 mt-0.5">
+                    {isVendorMode
+                      ? 'Dihitung otomatis dari akumulasi seluruh item barang dan pengadaan yang disediakan oleh rekanan vendor di atas.'
+                      : 'Dihitung otomatis dari akumulasi seluruh item prognosa (QTY × Harga Satuan) sebelum penunjukan vendor.'}
                   </p>
                 </div>
               </div>
 
               <div className="text-right shrink-0">
-                <span className="text-xs text-blue-200 block">Akumulasi Anggaran EPML</span>
+                <span className="text-xs text-white/80 block">
+                  {isVendorMode ? 'Akumulasi Anggaran EPML' : 'Akumulasi Estimasi Prognosa'}
+                </span>
                 <span className="text-2xl sm:text-3xl font-black text-amber-300 tracking-tight tabular-nums">
                   Rp {totalNominalBantuan.toLocaleString('id-ID')}
                 </span>
@@ -1592,27 +2153,29 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Status Pembayaran ke Vendor *
-                </label>
-                <select
-                  value={formData.statusPembayaranVendor || 'Belum Dibayar'}
-                  onChange={e =>
-                    setFormData({
-                      ...formData,
-                      statusPembayaranVendor: e.target.value as StatusPembayaranVendor
-                    })
-                  }
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
-                >
-                  <option value="Belum Dibayar">Belum Dibayar (Masuk Prognosa / Biaya Awal)</option>
-                  <option value="Sudah Dibayar">Sudah Dibayar ke Vendor (Masuk Realisasi)</option>
-                </select>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Nominal masuk ke Realisasi jika barang sudah diterima atau pembayaran vendor sudah terjadi.
-                </p>
-              </div>
+              {isVendorMode && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Status Pembayaran ke Vendor *
+                  </label>
+                  <select
+                    value={formData.statusPembayaranVendor || 'Belum Dibayar'}
+                    onChange={e =>
+                      setFormData({
+                        ...formData,
+                        statusPembayaranVendor: e.target.value as StatusPembayaranVendor
+                      })
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
+                  >
+                    <option value="Belum Dibayar">Belum Dibayar (Masuk Prognosa / Biaya Awal)</option>
+                    <option value="Sudah Dibayar">Sudah Dibayar ke Vendor (Masuk Realisasi)</option>
+                  </select>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Nominal masuk ke Realisasi jika barang sudah diterima atau pembayaran vendor sudah terjadi.
+                  </p>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1634,14 +2197,96 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tanggal Penyaluran
+                  Tanggal Pencatatan (dd/mm/yyyy)
                 </label>
-                <input
-                  type="date"
-                  value={formData.tanggalPenyaluran}
-                  onChange={e => setFormData({ ...formData, tanggalPenyaluran: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={10}
+                    placeholder="dd/mm/yyyy"
+                    value={tanggalPencatatanInput}
+                    onChange={e => {
+                      const formatted = formatDdMmYyyyInput(e.target.value, tanggalPencatatanInput);
+                      setTanggalPencatatanInput(formatted);
+                      const iso = ddMmYyyyToIso(formatted);
+                      if (iso !== null) {
+                        setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
+                        setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
+                      }
+                    }}
+                    className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                      dateFieldErrors.pencatatan
+                        ? 'border-red-500 focus:ring-red-500'
+                        : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
+                    }`}
+                  />
+                  <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
+                    <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                    <input
+                      type="date"
+                      aria-label="Pilih Tanggal Pencatatan"
+                      value={formData.tanggalPencatatan || ''}
+                      onChange={e => {
+                        const iso = e.target.value;
+                        setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
+                        setTanggalPencatatanInput(isoToDdMmYyyy(iso));
+                        setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
+                      }}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                  </div>
+                </div>
+                {dateFieldErrors.pencatatan && (
+                  <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.pencatatan}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Tanggal Penyaluran (dd/mm/yyyy)
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={10}
+                    placeholder="dd/mm/yyyy"
+                    value={tanggalPenyaluranInput}
+                    onChange={e => {
+                      const formatted = formatDdMmYyyyInput(e.target.value, tanggalPenyaluranInput);
+                      setTanggalPenyaluranInput(formatted);
+                      const iso = ddMmYyyyToIso(formatted);
+                      if (iso !== null) {
+                        setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
+                        setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
+                      }
+                    }}
+                    className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                      dateFieldErrors.penyaluran
+                        ? 'border-red-500 focus:ring-red-500'
+                        : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
+                    }`}
+                  />
+                  <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
+                    <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                    <input
+                      type="date"
+                      aria-label="Pilih Tanggal Penyaluran"
+                      value={formData.tanggalPenyaluran || ''}
+                      onChange={e => {
+                        const iso = e.target.value;
+                        setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
+                        setTanggalPenyaluranInput(isoToDdMmYyyy(iso));
+                        setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
+                      }}
+                      className="absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                  </div>
+                </div>
+                {dateFieldErrors.penyaluran && (
+                  <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.penyaluran}</p>
+                )}
               </div>
 
               <div>
@@ -1661,10 +2306,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                   Triwulan Penyaluran
                 </label>
                 <select
-                  value={formData.triwulan}
-                  onChange={e => setFormData({ ...formData, triwulan: e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4' })}
+                  value={formData.triwulan || ''}
+                  onChange={e => setFormData({ ...formData, triwulan: e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '' })}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 >
+                  <option value="">-- Pilih Triwulan --</option>
                   <option value="Q1">Triwulan I (Q1)</option>
                   <option value="Q2">Triwulan II (Q2)</option>
                   <option value="Q3">Triwulan III (Q3)</option>
@@ -1828,7 +2474,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
               </div>
             )}
             
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isVendorMode ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
               <MultiPhotoUploader
                 label="Foto Lokasi / Penerima"
                 subtitle="Survei lokasi, kondisi fisik & serah dokumen"
@@ -1842,18 +2488,20 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 }}
               />
 
-              <MultiPhotoUploader
-                label="Bukti Penyaluran Vendor"
-                subtitle="Armada pengiriman, packing & serah rekanan"
-                photos={buktiPenyaluranVendorList}
-                onChange={setBuktiPenyaluranVendorList}
-                onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Penyaluran Vendor' })}
-                maxPhotos={7}
-                storageContext={{
-                  bantuanId: formData.id || 'DRAFT',
-                  kategoriMedia: 'BUKTI_PENYALURAN_VENDOR'
-                }}
-              />
+              {isVendorMode && (
+                <MultiPhotoUploader
+                  label="Bukti Penyaluran Vendor"
+                  subtitle="Armada pengiriman, packing & serah rekanan"
+                  photos={buktiPenyaluranVendorList}
+                  onChange={setBuktiPenyaluranVendorList}
+                  onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Penyaluran Vendor' })}
+                  maxPhotos={7}
+                  storageContext={{
+                    bantuanId: formData.id || 'DRAFT',
+                    kategoriMedia: 'BUKTI_PENYALURAN_VENDOR'
+                  }}
+                />
+              )}
 
               <MultiPhotoUploader
                 label="Bukti Serah Terima (BAST)"
@@ -1914,15 +2562,19 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                     jenisBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
                     detailBantuan: formData.detailBantuan || selectedJenisBarang.join(', ') || 'Paket Bantuan EPML',
                     qty: totalQtyBantuan || 1,
-                    satuan: (rekananVendors[0]?.items[0]?.satuan) || formData.satuan || 'Unit',
-                    vendorPenyedia: rekananVendors[0]?.namaVendor || formData.vendorPenyedia || 'Rekanan Vendor BI',
+                    satuan: isVendorMode
+                      ? (rekananVendors[0]?.items[0]?.satuan || formData.satuan || 'Unit')
+                      : (prognosaItems[0]?.satuan || formData.satuan || 'Unit'),
+                    vendorPenyedia: isVendorMode
+                      ? (rekananVendors[0]?.namaVendor || formData.vendorPenyedia || 'Rekanan Vendor BI')
+                      : '',
                     hargaSatuan: 0,
                     nominalBantuan: totalNominalBantuan || 0,
-                    statusTahap: (formData.statusTahap as StatusTahap) || 'Pengadaan',
+                    statusTahap: (formData.statusTahap as StatusTahap) || (isVendorMode ? 'Pengadaan' : 'Asesmen'),
                     statusKondisiFisik: (formData.statusKondisiFisik as StatusKondisiFisik) || 'Baik & Lengkap',
                     catatanKondisiFisik: '',
-                    tanggalPenyaluran: formData.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
-                    triwulan: (formData.triwulan as 'Q1' | 'Q2' | 'Q3' | 'Q4') || 'Q2',
+                    tanggalPenyaluran: formData.tanggalPenyaluran || '',
+                    triwulan: (formData.triwulan as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '') || '',
                     tahun: Number(formData.tahun) || 2025,
                     riwayatAktivitas: [],
                     createdAt: new Date().toISOString(),
@@ -1942,6 +2594,8 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
               </div>
             </div>
           </div>
+          </>
+          )}
 
           {/* Action Buttons */}
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
@@ -1963,6 +2617,8 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   <span>Menyimpan & Sinkron ke Google Drive...</span>
                 </>
+              ) : isRejectedMode ? (
+                <span>Simpan Data Pencatatan (Ditolak)</span>
               ) : (
                 <span>Simpan Data, Buat Folder Drive & Generate QR</span>
               )}

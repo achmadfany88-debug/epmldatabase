@@ -125,7 +125,7 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
                   {bantuan.id}
                 </span>
                 <span className="text-[10px] text-slate-500 font-medium">
-                  {bantuan.tahun} - {bantuan.triwulan}
+                  {bantuan.tahun}{bantuan.triwulan ? ` - ${bantuan.triwulan}` : ''}
                 </span>
               </div>
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-1">
@@ -259,7 +259,9 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
 
               {/* Emerald Footer Banner */}
               <div className="bg-[#047857] text-white px-3 py-1.5 flex items-center justify-between text-[9.5px] font-extrabold uppercase tracking-wide">
-                <span>Tahun Penyaluran: {bantuan.tahun} ({bantuan.triwulan})</span>
+                <span>
+                  Tahun Penyaluran: {bantuan.tahun}{bantuan.triwulan ? ` (${bantuan.triwulan})` : ''}
+                </span>
                 <span className="bg-white text-[#002B66] px-1.5 py-0.5 rounded-xs text-[8.5px]">
                   QR Resmi
                 </span>
@@ -370,10 +372,16 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-blue-900 dark:text-blue-400" />
-                <span>Rincian Barang / Jasa & Rekanan Vendor</span>
+                <span>
+                  {bantuan.statusAsesmen === 'Disetujui'
+                    ? 'Rincian Barang / Jasa & Rekanan Vendor'
+                    : 'Rincian Barang / Jasa & Input Prognosa (Estimasi Awal)'}
+                </span>
               </h4>
               <div className="text-right">
-                <span className="text-slate-500 text-[10px] block">Total Nilai Bantuan:</span>
+                <span className="text-slate-500 text-[10px] block">
+                  {bantuan.statusAsesmen === 'Disetujui' ? 'Total Nilai Bantuan:' : 'Total Prognosa Bantuan:'}
+                </span>
                 <p className="font-bold text-blue-900 dark:text-blue-300 text-sm tabular-nums">
                   Rp {bantuan.nominalBantuan.toLocaleString('id-ID')}
                 </p>
@@ -425,64 +433,101 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
               </div>
             )}
 
-            {/* Rekanan Vendor Information */}
-            <div className="pt-2">
-              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-2">
-                Rekanan Vendor Penyedia Terkait:
-              </span>
-
-              {bantuan.daftarVendor && bantuan.daftarVendor.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {bantuan.daftarVendor.map((vnd, vIdx) => (
-                    <div
-                      key={vIdx}
-                      className="p-3 bg-white dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2 shadow-2xs"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-900 dark:text-slate-100 text-xs">
-                          {vnd.namaVendor}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
-                          {vnd.kategoriPajak || 'PKP'}
-                        </span>
-                      </div>
-
-                      {vnd.kontak && (
-                        <p className="text-[10px] text-slate-500 font-mono">
-                          Kontak: {vnd.kontak}
-                        </p>
-                      )}
-
-                      {vnd.kategoriPengadaan && vnd.kategoriPengadaan.length > 0 && (
-                        <div>
-                          <span className="text-[9px] text-slate-400 block mb-1">Kategori Pengadaan:</span>
-                          <div className="flex flex-wrap gap-1">
-                            {vnd.kategoriPengadaan.map(cat => (
-                              <span
-                                key={cat}
-                                className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 border border-blue-200 dark:border-blue-900"
-                              >
-                                {cat}
-                              </span>
-                            ))}
-                          </div>
+            {/* Conditional: Prognosa Breakdown (when Asesmen / Menunggu Tindak Lanjut) OR Rekanan Vendor Information (when Disetujui) */}
+            {bantuan.statusAsesmen !== 'Disetujui' ? (
+              <div className="pt-2 space-y-2">
+                <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 block">
+                  Rincian Item Prognosa — Estimasi Biaya Awal (Tanpa Informasi Vendor):
+                </span>
+                {bantuan.daftarBarangVendor && bantuan.daftarBarangVendor.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {bantuan.daftarBarangVendor.map((itm, idx) => (
+                      <div
+                        key={itm.id || idx}
+                        className="p-3 bg-amber-50/60 dark:bg-amber-950/20 rounded-xl border border-amber-200/80 dark:border-amber-900/50 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <strong className="text-slate-900 dark:text-slate-100 block">{itm.namaBarang}</strong>
+                          {itm.spesifikasi && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400">{itm.spesifikasi}</p>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-3 bg-white dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs flex justify-between items-center">
-                  <div>
-                    <span className="text-slate-500 text-[11px] block">Vendor Penyedia Utama:</span>
-                    <strong className="text-slate-900 dark:text-slate-100">{bantuan.vendorPenyedia}</strong>
+                        <div className="text-right tabular-nums">
+                          <span className="text-[11px] text-slate-500 block">
+                            {itm.qty} {itm.satuan || bantuan.satuan || 'Unit'} &times; Rp {(itm.hargaSatuan || 0).toLocaleString('id-ID')}
+                          </span>
+                          <strong className="text-amber-900 dark:text-amber-300">
+                            Rp {((itm.qty || 0) * (itm.hargaSatuan || 0)).toLocaleString('id-ID')}
+                          </strong>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 dark:bg-blue-950 text-blue-900 dark:text-blue-300">
-                    Vendor Tunggal
-                  </span>
-                </div>
-              )}
-            </div>
+                ) : (
+                  <div className="p-3 bg-amber-50/60 dark:bg-amber-950/20 rounded-xl border border-amber-200/80 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-300">
+                    Tahap <strong>{bantuan.statusAsesmen}</strong> &middot; Informasi vendor akan muncul setelah status diubah menjadi <strong>Diterima / Disetujui</strong>.
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="pt-2">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-2">
+                  Rekanan Vendor Penyedia Terkait:
+                </span>
+
+                {bantuan.daftarVendor && bantuan.daftarVendor.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {bantuan.daftarVendor.map((vnd, vIdx) => (
+                      <div
+                        key={vIdx}
+                        className="p-3 bg-white dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2 shadow-2xs"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-900 dark:text-slate-100 text-xs">
+                            {vnd.namaVendor}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                            {vnd.kategoriPajak || 'PKP'}
+                          </span>
+                        </div>
+
+                        {vnd.kontak && (
+                          <p className="text-[10px] text-slate-500 font-mono">
+                            Kontak: {vnd.kontak}
+                          </p>
+                        )}
+
+                        {vnd.kategoriPengadaan && vnd.kategoriPengadaan.length > 0 && (
+                          <div>
+                            <span className="text-[9px] text-slate-400 block mb-1">Kategori Pengadaan:</span>
+                            <div className="flex flex-wrap gap-1">
+                              {vnd.kategoriPengadaan.map(cat => (
+                                <span
+                                  key={cat}
+                                  className="px-1.5 py-0.5 rounded text-[9px] font-medium bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 border border-blue-200 dark:border-blue-900"
+                                >
+                                  {cat}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 bg-white dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs flex justify-between items-center">
+                    <div>
+                      <span className="text-slate-500 text-[11px] block">Vendor Penyedia Utama:</span>
+                      <strong className="text-slate-900 dark:text-slate-100">{bantuan.vendorPenyedia || '-'}</strong>
+                    </div>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 dark:bg-blue-950 text-blue-900 dark:text-blue-300">
+                      Vendor Tunggal
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Photo Documentation Strip (Maksimal 7 Foto per Kategori, Bisa Diganti & Diperbesar) */}

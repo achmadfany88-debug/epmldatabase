@@ -39,9 +39,12 @@ import {
   ShieldCheck,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
   SlidersHorizontal,
-  Sparkles
+  Sparkles,
+  Trophy
 } from 'lucide-react';
+import { RankingBarangBantuanModal } from './RankingBarangBantuanModal';
 
 interface HasilTrackingMonitoringTabProps {
   bantuanList: BantuanItem[];
@@ -92,6 +95,7 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
     bantuanId: string;
     message: string;
   } | null>(null);
+  const [isBarangRankingModalOpen, setIsBarangRankingModalOpen] = useState<boolean>(false);
 
   // Hydrate each recipient with its itemized goods catalog & per-unit rincianUnit
   const enrichedBantuanList = useMemo(() => {
@@ -679,9 +683,14 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
 
       {/* 4 Proportional KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {/* Card 1: Total Objek Monitoring */}
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-          <div className="flex items-start justify-between gap-3">
+        {/* Card 1: Total Objek Monitoring (Clickable for Detail & Ranking) */}
+        <button
+          type="button"
+          onClick={() => setIsBarangRankingModalOpen(true)}
+          title="Klik untuk melihat detail barang, jumlah unit, dan ranking barang terbanyak disalurkan"
+          className="group text-left bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 shadow-xs flex flex-col justify-between transition-colors cursor-pointer"
+        >
+          <div className="flex items-start justify-between gap-3 w-full">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
                 Total Unit Barang Terdata
@@ -691,21 +700,24 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
                 <span className="text-xs font-semibold text-slate-500">Unit Fisik</span>
               </p>
             </div>
-            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-100 dark:border-blue-900 flex items-center justify-center text-blue-900 dark:text-blue-300 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-100 dark:border-blue-900 flex items-center justify-center text-blue-900 dark:text-blue-300 shrink-0 group-hover:bg-blue-900 group-hover:text-white transition-colors">
               <Package className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 w-full flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
             <span>
               <strong className="text-slate-800 dark:text-slate-200">
                 {kpiStats.totalRecipients} Penerima
-              </strong>
+              </strong>{' '}
+              &middot; {kpiStats.totalCatalogItems} Jenis
             </span>
-            <span className="font-semibold text-blue-900 dark:text-blue-300">
-              {kpiStats.totalCatalogItems} Jenis Barang
+            <span className="font-bold text-blue-900 dark:text-blue-300 inline-flex items-center gap-0.5 group-hover:underline whitespace-nowrap">
+              <Trophy className="w-3 h-3 text-amber-600" />
+              <span>Cek Detail &amp; Ranking</span>
+              <ChevronRight className="w-3 h-3 transition-transform group-hover:translate-x-0.5" />
             </span>
           </div>
-        </div>
+        </button>
 
         {/* Card 2: Unit Kondisi Baik & Lengkap */}
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 shadow-xs flex flex-col justify-between">
@@ -1707,6 +1719,14 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
           </div>
         </div>
       )}
+
+      {/* Detail & Ranking Unit Barang Modal */}
+      <RankingBarangBantuanModal
+        isOpen={isBarangRankingModalOpen}
+        onClose={() => setIsBarangRankingModalOpen(false)}
+        bantuanList={bantuanList}
+        subtitle="Daftar seluruh unit barang terdata, jumlah masing-masing, serta ranking bauran bantuan paling banyak disalurkan"
+      />
     </div>
   );
 };

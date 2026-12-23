@@ -152,9 +152,10 @@ export interface BantuanItem {
   statusKondisiFisik: StatusKondisiFisik;
   kondisiPerItem?: KondisiItemBarang[];
   catatanKondisiFisik?: string;
-  tanggalPenyaluran: string; // YYYY-MM-DD
+  tanggalPencatatan?: string; // YYYY-MM-DD (ditampilkan & diinput dalam format dd/mm/yyyy)
+  tanggalPenyaluran: string; // YYYY-MM-DD atau '' jika belum diisi
   tanggalJadwalMonitoring?: string;
-  triwulan: 'Q1' | 'Q2' | 'Q3' | 'Q4';
+  triwulan: 'Q1' | 'Q2' | 'Q3' | 'Q4' | '';
   tahun: number;
   fotoPenerimaUrl?: string;
   fotoPenerimaList?: string[]; // Maksimal 7 foto lokasi / penerima

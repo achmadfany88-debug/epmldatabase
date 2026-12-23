@@ -175,13 +175,17 @@ function mapDbRowToBantuanItem(
     ? row.drive_metadata
     : {}) as Record<string, any>;
 
+  const resolvedStatusAsesmen =
+    row.status_asesmen || existingLocal?.statusAsesmen || 'Disetujui';
+  const isPrognosaStatus = resolvedStatusAsesmen !== 'Disetujui';
+
   return {
     ...(existingLocal || ({} as BantuanItem)),
     id: legacyKey,
     namaPenerima: row.nama_penerima,
     picAsesmen: row.pic_asesmen || existingLocal?.picAsesmen || 'Tim EPML BI Jatim',
     kategoriInisiatif: row.kategori_inisiatif || existingLocal?.kategoriInisiatif || 'BI Driven',
-    statusAsesmen: row.status_asesmen || existingLocal?.statusAsesmen || 'Disetujui',
+    statusAsesmen: resolvedStatusAsesmen,
     alamat: row.alamat || existingLocal?.alamat || '',
     kabupatenKota: row.kabupaten_kota || existingLocal?.kabupatenKota || 'Kota Surabaya',
     latitude: Number(row.latitude ?? existingLocal?.latitude ?? -7.2575),
@@ -200,10 +204,14 @@ function mapDbRowToBantuanItem(
     detailBantuan: row.detail_bantuan || existingLocal?.detailBantuan || '',
     qty: Number(row.qty || existingLocal?.qty || 1),
     satuan: row.satuan || existingLocal?.satuan || 'Unit',
-    vendorPenyedia: row.vendor_penyedia || existingLocal?.vendorPenyedia || 'Vendor Rekanan EPML',
-    daftarVendor: Array.isArray(row.daftar_vendor_json) && row.daftar_vendor_json.length > 0
-      ? row.daftar_vendor_json
-      : existingLocal?.daftarVendor,
+    vendorPenyedia: isPrognosaStatus
+      ? ''
+      : (row.vendor_penyedia || existingLocal?.vendorPenyedia || 'Vendor Rekanan EPML'),
+    daftarVendor: isPrognosaStatus
+      ? []
+      : (Array.isArray(row.daftar_vendor_json) && row.daftar_vendor_json.length > 0
+          ? row.daftar_vendor_json
+          : existingLocal?.daftarVendor),
     daftarBarangVendor:
       Array.isArray(row.daftar_barang_vendor_json) && row.daftar_barang_vendor_json.length > 0
         ? row.daftar_barang_vendor_json
@@ -219,10 +227,18 @@ function mapDbRowToBantuanItem(
     statusKondisiFisik:
       row.status_kondisi_fisik || existingLocal?.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
     catatanKondisiFisik: row.catatan_kondisi_fisik || existingLocal?.catatanKondisiFisik || '',
-    tanggalPenyaluran: row.tanggal_penyaluran || existingLocal?.tanggalPenyaluran || '',
+    tanggalPencatatan:
+      driveMeta.tanggalPencatatan ||
+      existingLocal?.tanggalPencatatan ||
+      (row.created_at ? String(row.created_at).slice(0, 10) : ''),
+    tanggalPenyaluran: driveMeta.tanggalPenyaluranUnset
+      ? ''
+      : (row.tanggal_penyaluran || existingLocal?.tanggalPenyaluran || ''),
     tanggalJadwalMonitoring:
       row.tanggal_jadwal_monitoring || existingLocal?.tanggalJadwalMonitoring,
-    triwulan: row.triwulan || existingLocal?.triwulan || 'Q1',
+    triwulan: driveMeta.triwulanUnset
+      ? ''
+      : (row.triwulan || existingLocal?.triwulan || ''),
     tahun: Number(row.tahun || existingLocal?.tahun || new Date().getFullYear()),
     driveYearFolderId: driveMeta.driveYearFolderId || existingLocal?.driveYearFolderId,
     driveYearFolderName: driveMeta.driveYearFolderName || existingLocal?.driveYearFolderName,
@@ -634,7 +650,10 @@ export const bantuanRepository = {
           driveRecipientFolderUrl: item.driveRecipientFolderUrl,
           driveUploadedPhotoMap: item.driveUploadedPhotoMap,
           driveLastSyncedAt: item.driveLastSyncedAt,
-          statusPembayaranVendor: item.statusPembayaranVendor || 'Belum Dibayar'
+          statusPembayaranVendor: item.statusPembayaranVendor || 'Belum Dibayar',
+          tanggalPencatatan: item.tanggalPencatatan || '',
+          tanggalPenyaluranUnset: !item.tanggalPenyaluran,
+          triwulanUnset: !item.triwulan
         };
 
         // Check existing row first so UPDATE does not trigger INSERT RLS policy (critical for PIC role)
@@ -688,7 +707,7 @@ export const bantuanRepository = {
                 status_tahap: item.statusTahap || 'Pengadaan',
                 status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
                 catatan_kondisi_fisik: item.catatanKondisiFisik || null,
-                tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
+                tanggal_penyaluran: item.tanggalPenyaluran || item.tanggalPencatatan || new Date().toISOString().slice(0, 10),
                 tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
                 triwulan: item.triwulan || 'Q1',
                 tahun: Number(item.tahun) || new Date().getFullYear(),
@@ -731,7 +750,7 @@ export const bantuanRepository = {
             status_tahap: item.statusTahap || 'Pengadaan',
             status_kondisi_fisik: item.statusKondisiFisik || 'Belum Diterima / Tahap Asesmen',
             catatan_kondisi_fisik: item.catatanKondisiFisik || null,
-            tanggal_penyaluran: item.tanggalPenyaluran || new Date().toISOString().slice(0, 10),
+            tanggal_penyaluran: item.tanggalPenyaluran || item.tanggalPencatatan || new Date().toISOString().slice(0, 10),
             tanggal_jadwal_monitoring: item.tanggalJadwalMonitoring || null,
             triwulan: item.triwulan || 'Q1',
             tahun: Number(item.tahun) || new Date().getFullYear(),

@@ -10,6 +10,9 @@ import { mapRepository } from '../../services/repositories';
 import { SupabaseService } from '../../services/supabaseService';
 import { isSupabaseConfigured } from '../../utils/supabase';
 import { compressImageFile, formatFileSizeKb } from '../../utils/imageCompression';
+import { calculateBudgetSummary } from '../../utils/realisasiHelper';
+import { extractCleanBarangItems, stripCategoryBracketPrefix } from '../admin/RincianBarangCell';
+import { RegionRecipientsModal } from './RegionRecipientsModal';
 import {
   ZoomIn,
   ZoomOut,
@@ -998,6 +1001,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
 
   const [hoveredRegion, setHoveredRegion] = useState<string | null>(null);
   const [activeInspectorRegion, setActiveInspectorRegion] = useState<string | null>(null);
+  const [detailRegionName, setDetailRegionName] = useState<string | null>(null);
 
   // Filter Tahunan & Triwulanan
   const [selectedYear, setSelectedYear] = useState<string>(initialYear);
@@ -3485,46 +3489,73 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">Realisasi Bantuan:</span>
-                      <span className="font-extrabold text-slate-900 tabular-nums">
-                        Rp {inspectorData.stat.totalNominal.toLocaleString('id-ID')}
-                      </span>
-                    </div>
+                    {(() => {
+                      const regionBudget = calculateBudgetSummary(inspectorData.stat.items);
+                      const firstItem = inspectorData.stat.items[0];
+                      const firstCleanBarang = firstItem
+                        ? extractCleanBarangItems(firstItem)
+                            .map(r => (r.spesifikasi ? `${r.namaBarang} — ${r.spesifikasi}` : r.namaBarang))
+                            .join(', ') || stripCategoryBracketPrefix(firstItem.detailBantuan)
+                        : '';
+                      const otherCount = Math.max(0, inspectorData.stat.items.length - 1);
 
-                    {inspectorData.stat.items.length > 0 && (
-                      <div className="pt-2 border-t border-slate-100">
-                        <span className="text-[11px] font-bold text-slate-600 block mb-1">
-                          Penerima Bantuan Terakhir:
-                        </span>
-                        <div
-                          className={`p-2.5 rounded-xl border ${
-                            activeSelectedKab === inspectorData.nama
-                              ? 'bg-orange-50/70 border-orange-200'
-                              : 'bg-blue-50/70 border-blue-100'
-                          }`}
-                        >
-                          <p
-                            className={`font-bold text-[11px] truncate ${
-                              activeSelectedKab === inspectorData.nama
-                                ? 'text-orange-950'
-                                : 'text-blue-950'
-                            }`}
-                          >
-                            {inspectorData.stat.items[0].namaPenerima}
-                          </p>
-                          <p
-                            className={`text-[10px] truncate mt-0.5 ${
-                              activeSelectedKab === inspectorData.nama
-                                ? 'text-orange-800'
-                                : 'text-blue-800'
-                            }`}
-                          >
-                            {inspectorData.stat.items[0].detailBantuan}
-                          </p>
-                        </div>
-                      </div>
-                    )}
+                      return (
+                        <>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Total Prognosa:</span>
+                            <span className="font-extrabold text-amber-700 tabular-nums">
+                              Rp {regionBudget.totalPrognosa.toLocaleString('id-ID')}
+                            </span>
+                          </div>
+
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">Total Realisasi:</span>
+                            <span className="font-extrabold text-emerald-700 tabular-nums">
+                              Rp {regionBudget.totalRealisasi.toLocaleString('id-ID')}
+                            </span>
+                          </div>
+
+                          {firstItem && (
+                            <div className="pt-2 border-t border-slate-100">
+                              <span className="text-[11px] font-bold text-slate-600 block mb-1">
+                                Penerima Terdata ({inspectorData.stat.items.length} Lembaga):
+                              </span>
+                              <div
+                                className={`p-2.5 rounded-xl border ${
+                                  activeSelectedKab === inspectorData.nama
+                                    ? 'bg-orange-50/70 border-orange-200'
+                                    : 'bg-blue-50/70 border-blue-100'
+                                }`}
+                              >
+                                <p
+                                  className={`font-bold text-[11px] truncate ${
+                                    activeSelectedKab === inspectorData.nama
+                                      ? 'text-orange-950'
+                                      : 'text-blue-950'
+                                  }`}
+                                >
+                                  {firstItem.namaPenerima}
+                                </p>
+                                <p
+                                  className={`text-[10px] truncate mt-0.5 ${
+                                    activeSelectedKab === inspectorData.nama
+                                      ? 'text-orange-800'
+                                      : 'text-blue-800'
+                                  }`}
+                                >
+                                  {firstCleanBarang || '-'}
+                                </p>
+                                {otherCount > 0 && (
+                                  <p className="text-[10px] font-semibold text-slate-600 mt-1">
+                                    +{otherCount} lembaga penerima lainnya
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
 
                     <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
                       {canEditMap ? (
@@ -3545,11 +3576,10 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                       )}
 
                       <button
+                        type="button"
                         onClick={() => {
                           if (onFilterKabupaten) onFilterKabupaten(inspectorData.nama);
-                          if (inspectorData.stat.items.length > 0 && onSelectBantuan) {
-                            onSelectBantuan(inspectorData.stat.items[0]);
-                          }
+                          setDetailRegionName(inspectorData.nama);
                         }}
                         className={`text-xs font-bold flex items-center gap-1 cursor-pointer ${
                           activeSelectedKab === inspectorData.nama
@@ -3736,6 +3766,16 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
           )}
         </div>
       )}
+
+      {/* Regional Multi-Recipient List Modal ("Lihat Rincian" per Kab/Kota) */}
+      <RegionRecipientsModal
+        regionName={detailRegionName}
+        items={detailRegionName ? statsPerKab.get(detailRegionName)?.items || [] : []}
+        periodLabel={`${selectedYear === 'ALL' ? 'Semua Tahun' : `Tahun ${selectedYear}`} · ${
+          selectedQuarter === 'ALL' ? 'Semua Triwulan' : selectedQuarter
+        }`}
+        onClose={() => setDetailRegionName(null)}
+      />
     </div>
   );
 };

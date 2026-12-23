@@ -38,6 +38,7 @@ import {
   DriveYearlyFolderEntry
 } from '../../services/googleDriveService';
 import { GoogleDriveConnectButton } from '../common/GoogleDriveConnectButton';
+import { RincianBarangCell, RincianBarangDetailModal } from './RincianBarangCell';
 import { 
   AdminMenuTab,
   AnomaliDistribusi, 
@@ -111,7 +112,8 @@ import {
   Filter,
   RotateCcw,
   ClipboardCheck,
-  FolderOpen
+  FolderOpen,
+  Maximize2
 } from 'lucide-react';
 
 export const ADMIN_NAV_MENUS: {
@@ -217,6 +219,8 @@ interface AdminDashboardProps {
   onUpdateArtikelList?: (newArtikels: ArtikelItem[]) => void;
   onUpdateJadwalKalender?: (newJadwal: JadwalSurveiMonitoringItem[]) => void;
   onOpenKalenderFullPage?: () => void;
+  onOpenPencatatanFullPage?: () => void;
+  onOpenVisualInfografis?: () => void;
   onRefreshData: () => void;
   onHydrateFromSupabase?: () => Promise<void>;
   onOpenCreateBantuan: () => void;
@@ -250,6 +254,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateArtikelList,
   onUpdateJadwalKalender,
   onOpenKalenderFullPage,
+  onOpenPencatatanFullPage,
+  onOpenVisualInfografis,
   onRefreshData,
   onHydrateFromSupabase,
   onOpenCreateBantuan,
@@ -307,6 +313,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isRunningMigration, setIsRunningMigration] = useState(false);
   const [migrationResult, setMigrationResult] = useState<MigrationDryRunReport | null>(null);
   const [supabaseSyncError, setSupabaseSyncError] = useState<string>('');
+  const [selectedItemsDetail, setSelectedItemsDetail] = useState<BantuanItem | null>(null);
 
   const notifySupabaseSyncResult = (res: {
     success: boolean;
@@ -656,7 +663,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const perTriwulan = useMemo(() => {
     const res = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
     bantuanList.forEach(b => {
-      if (res[b.triwulan] !== undefined && isBantuanTerealisasi(b)) {
+      if (b.triwulan && isBantuanTerealisasi(b)) {
         res[b.triwulan] += b.nominalBantuan;
       }
     });
@@ -1588,6 +1595,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* ========================================================= */}
         {activeTab === 'ANALYTICS' && (
           <div className="space-y-6 animate-in fade-in duration-150">
+            {/* Quick Action Bar for Dedicated Visual Infografis EPML Page */}
+            {onOpenVisualInfografis && (
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>
+                  <h2 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Visual Infografis EPML
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Buka tampilan layar penuh ringkasan penerima, prognosa, realisasi, komposisi pilar, status asesmen &amp; sebaran wilayah
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenVisualInfografis}
+                  className="h-9 px-3.5 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Buka Page Visual Infografis EPML</span>
+                </button>
+              </div>
+            )}
+
             {/* Top Real-time Budget KPIs */}
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
               <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs relative group">
@@ -2133,6 +2162,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   )}
 
+                  {/* Full Page Workspace Button */}
+                  {onOpenPencatatanFullPage && (
+                    <button
+                      type="button"
+                      onClick={onOpenPencatatanFullPage}
+                      title="Buka halaman khusus Pencatatan & Rekapitulasi Penerima dalam mode layar penuh"
+                      className="h-9 px-3.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-900 dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer whitespace-nowrap"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
+                      <span>Mode Full Page</span>
+                    </button>
+                  )}
+
+                  {/* Dedicated Visual Infografis EPML Page Button */}
+                  {onOpenVisualInfografis && (
+                    <button
+                      type="button"
+                      onClick={onOpenVisualInfografis}
+                      title="Buka halaman Visual Infografis EPML"
+                      className="h-9 px-3.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-900 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer whitespace-nowrap"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5 text-indigo-700 dark:text-indigo-400" />
+                      <span>Visual Infografis EPML</span>
+                    </button>
+                  )}
+
                   {/* Export Button */}
                   <button
                     onClick={onOpenExportReport}
@@ -2392,18 +2447,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </span>
                           </td>
                           <td className="p-3 max-w-xs">
-                            <p className="line-clamp-2 text-slate-600 dark:text-slate-400 text-[11px]">
-                              {item.detailBantuan}
-                            </p>
-                            <span className="text-[10px] text-slate-400 block mt-0.5">
-                              Vendor: <strong className="text-slate-600 dark:text-slate-300 font-medium">{item.vendorPenyedia}</strong>
-                              {item.daftarVendor && item.daftarVendor.length > 1 && (
-                                <span className="ml-1 text-[9px] px-1 py-0.2 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-900 dark:text-blue-300 font-bold">
-                                  {item.daftarVendor.length} Vendor
-                                </span>
-                              )}
-                              {' '}&middot; QTY: {item.qty} {item.satuan}
-                            </span>
+                            <RincianBarangCell
+                              item={item}
+                              onOpenItemsDetail={setSelectedItemsDetail}
+                            />
                           </td>
                           <td className="p-3 text-right font-bold tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
                             Rp {item.nominalBantuan.toLocaleString('id-ID')}
@@ -4718,6 +4765,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Interactive Rincian Barang & QTY Modal */}
+      <RincianBarangDetailModal
+        item={selectedItemsDetail}
+        onClose={() => setSelectedItemsDetail(null)}
+        onOpenFullDetail={onOpenDetailBantuan}
+      />
     </div>
   );
 };

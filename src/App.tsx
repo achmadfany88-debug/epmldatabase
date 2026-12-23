@@ -36,6 +36,8 @@ import { LandingPage } from './components/LandingPage';
 import { TrackingSubPage } from './components/tracking/TrackingSubPage';
 import { ScanQrSubPage } from './components/tracking/ScanQrSubPage';
 import { AdminDashboard } from './components/admin/AdminDashboard';
+import { PencatatanFullPage } from './components/admin/PencatatanFullPage';
+import { VisualInfografisEpmlPage } from './components/admin/VisualInfografisEpmlPage';
 import { KalenderSurveiMonitoring } from './components/admin/KalenderSurveiMonitoring';
 import { LoginModal } from './components/admin/LoginModal';
 import { BantuanFormModal } from './components/admin/BantuanFormModal';
@@ -57,12 +59,19 @@ export default function App() {
     return StorageService.getSessionUser();
   });
 
-  // Current View: 'home' (Landing Page) | 'tracking' (Sub Laman Update Tracking) | 'scan_qr' (Halaman Scan QR Bantuan Terpisah) | 'kalender_monitoring' (Halaman Baru Kalender Survei & Monitoring) | 'admin' (Portal Admin)
-  const [currentView, setCurrentView] = useState<'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin'>(() => {
+  // Current View: 'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis'
+  const [currentView, setCurrentView] = useState<'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('page') === 'kalender-monitoring') {
+      const page = params.get('page');
+      if (page === 'kalender-monitoring') {
         return 'kalender_monitoring';
+      }
+      if (page === 'visual-infografis-epml') {
+        return 'visual_infografis';
+      }
+      if (page === 'pencatatan-full' && StorageService.getSessionUser()) {
+        return 'pencatatan_full';
       }
     }
     return 'home';
@@ -659,8 +668,8 @@ export default function App() {
         />
       )}
 
-      {/* Top Navbar: only on public landing ('home'), tracking ('tracking'), and scan_qr ('scan_qr') */}
-      {currentView !== 'admin' && (
+      {/* Top Navbar: hidden in Portal Admin ('admin'), Full Page Pencatatan ('pencatatan_full'), and Visual Infografis EPML ('visual_infografis') */}
+      {currentView !== 'admin' && currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && (
         <Navbar
           currentUser={currentUser}
           onOpenLogin={() => setIsLoginModalOpen(true)}
@@ -715,6 +724,24 @@ export default function App() {
               setCurrentView('kalender_monitoring');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            onOpenPencatatanFullPage={() => {
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                url.searchParams.set('page', 'pencatatan-full');
+                window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+              }
+              setCurrentView('pencatatan_full');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenVisualInfografis={() => {
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                url.searchParams.set('page', 'visual-infografis-epml');
+                window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+              }
+              setCurrentView('visual_infografis');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onRefreshData={handleRefreshData}
             onHydrateFromSupabase={() => hydrateFromSupabase(true)}
             onOpenCreateBantuan={() => {
@@ -734,6 +761,80 @@ export default function App() {
             onOpenWhatsApp={item => setWhatsAppBantuan(item)}
             onCloseAdmin={() => setCurrentView('home')}
             onLogout={handleLogout}
+          />
+        ) : currentView === 'pencatatan_full' && currentUser ? (
+          <PencatatanFullPage
+            currentUser={currentUser}
+            bantuanList={bantuanList}
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+            onUpdateBantuanList={setBantuanList}
+            onRefreshData={handleRefreshData}
+            onHydrateFromSupabase={() => hydrateFromSupabase(true)}
+            onOpenCreateBantuan={() => {
+              setEditingBantuan(null);
+              setIsBantuanFormOpen(true);
+            }}
+            onOpenEditBantuan={item => {
+              setEditingBantuan(item);
+              setIsBantuanFormOpen(true);
+            }}
+            onOpenDetailBantuan={item => setSelectedDetailBantuan(item)}
+            onOpenExportReport={() => setIsExportReportOpen(true)}
+            onOpenWhatsApp={item => setWhatsAppBantuan(item)}
+            onOpenVisualInfografis={() => {
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                url.searchParams.set('page', 'visual-infografis-epml');
+                window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+              }
+              setCurrentView('visual_infografis');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onBackToDashboard={() => {
+              if (typeof window !== 'undefined' && window.location.search.includes('page=pencatatan-full')) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+              setCurrentView('admin');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onShowToast={showPushToast}
+          />
+        ) : currentView === 'visual_infografis' ? (
+          <VisualInfografisEpmlPage
+            currentUser={currentUser}
+            bantuanList={bantuanList}
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+            onOpenPencatatanFullPage={
+              currentUser
+                ? () => {
+                    if (typeof window !== 'undefined') {
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('page', 'pencatatan-full');
+                      window.history.replaceState({}, '', `${url.pathname}?${url.searchParams.toString()}`);
+                    }
+                    setCurrentView('pencatatan_full');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                : undefined
+            }
+            onOpenCreateBantuan={
+              currentUser
+                ? () => {
+                    setEditingBantuan(null);
+                    setIsBantuanFormOpen(true);
+                  }
+                : undefined
+            }
+            onOpenExportReport={currentUser ? () => setIsExportReportOpen(true) : undefined}
+            onBackToDashboard={() => {
+              if (typeof window !== 'undefined' && window.location.search.includes('page=visual-infografis-epml')) {
+                window.history.replaceState({}, '', window.location.pathname);
+              }
+              setCurrentView(currentUser ? 'admin' : 'home');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         ) : currentView === 'kalender_monitoring' ? (
           <KalenderSurveiMonitoring
@@ -850,13 +951,15 @@ export default function App() {
         )}
       </div>
 
-      {/* Institutional Footer */}
-      <Footer
-        officeAddress={landingConfig.officeAddress}
-        contactEmail={landingConfig.contactEmail}
-        contactPhone={landingConfig.contactPhone}
-        googleMapsEmbedUrl={landingConfig.googleMapsEmbedUrl}
-      />
+      {/* Institutional Footer (hidden in dedicated Full Page Pencatatan and Visual Infografis EPML) */}
+      {currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && (
+        <Footer
+          officeAddress={landingConfig.officeAddress}
+          contactEmail={landingConfig.contactEmail}
+          contactPhone={landingConfig.contactPhone}
+          googleMapsEmbedUrl={landingConfig.googleMapsEmbedUrl}
+        />
+      )}
 
       {/* MODAL 1: LOGIN ADMINISTRATOR & 2FA */}
       <LoginModal

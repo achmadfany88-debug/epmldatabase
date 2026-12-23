@@ -54,9 +54,19 @@
 }
 
 @media print {
-  body {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+  html,
+  body,
+  #root {
     background: white !important;
     color: black !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-width: none !important;
   }
   .no-print {
     display: none !important;
