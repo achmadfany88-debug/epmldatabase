@@ -627,7 +627,8 @@ export const bantuanRepository = {
   async save(
     item: BantuanItem,
     actorName: string = 'Admin',
-    actorRole?: UserRole
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
   ): Promise<RepositoryResult<BantuanItem>> {
     await StorageService.saveBantuan(item, actorName);
 
@@ -663,7 +664,11 @@ export const bantuanRepository = {
           .eq('legacy_id', item.id)
           .maybeSingle();
 
-        const isPicRole = actorRole === 'PIC Asesmen & Lapangan';
+        const hasFullRekapAccess =
+          actorRole === 'Super Admin' ||
+          actorRole === 'Admin Operasional' ||
+          (Array.isArray(actorAllowedMenus) && actorAllowedMenus.includes('REKAP'));
+        const isPicRole = actorRole === 'PIC Asesmen & Lapangan' && !hasFullRekapAccess;
         let savedRowId: string | null = existingRow?.id || null;
         let writeError: unknown = null;
 
@@ -1803,7 +1808,8 @@ export const calendarRepository = {
   async saveSchedule(
     item: JadwalSurveiMonitoringItem,
     actorName: string = 'Admin',
-    actorRole?: UserRole
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
   ): Promise<RepositoryResult<JadwalSurveiMonitoringItem>> {
     const saved = StorageService.saveJadwalKalender(item, actorName);
     if (isSupabaseConfigured()) {
@@ -1823,7 +1829,11 @@ export const calendarRepository = {
           .eq('legacy_id', saved.id)
           .maybeSingle();
 
-        const isPicRole = actorRole === 'PIC Asesmen & Lapangan';
+        const hasFullKalenderAccess =
+          actorRole === 'Super Admin' ||
+          actorRole === 'Admin Operasional' ||
+          (Array.isArray(actorAllowedMenus) && actorAllowedMenus.includes('KALENDER'));
+        const isPicRole = actorRole === 'PIC Asesmen & Lapangan' && !hasFullKalenderAccess;
 
         if (existingSchedule?.id) {
           const updatePayload = isPicRole

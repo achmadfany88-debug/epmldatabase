@@ -547,7 +547,8 @@ export default function App() {
     const saveRes = await bantuanRepository.save(
       item,
       currentUser?.namaLengkap || 'Admin',
-      currentUser?.role
+      currentUser?.role,
+      currentUser?.allowedMenus
     );
     if (saveRes.source === 'supabase') {
       void SupabaseService.broadcastGlobalSync('bantuan');
@@ -585,7 +586,12 @@ export default function App() {
       kondisiPerItem
     );
     if (updated) {
-      const saveRes = await bantuanRepository.save(updated, actor, currentUser?.role);
+      const saveRes = await bantuanRepository.save(
+        updated,
+        actor,
+        currentUser?.role,
+        currentUser?.allowedMenus
+      );
       if (saveRes.source === 'supabase') {
         void SupabaseService.broadcastGlobalSync('bantuan');
         await hydrateFromSupabase(true);
@@ -617,7 +623,8 @@ export default function App() {
                   driveLastSyncedAt: new Date().toLocaleString('id-ID')
                 },
                 actor,
-                currentUser?.role
+                currentUser?.role,
+                currentUser?.allowedMenus
               );
               await hydrateFromSupabase(true);
             }

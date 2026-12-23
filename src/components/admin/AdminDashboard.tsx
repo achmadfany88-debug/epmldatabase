@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
 import { isSupabaseConfigured } from '../../utils/supabase';
@@ -115,7 +115,10 @@ import {
   RotateCcw,
   ClipboardCheck,
   FolderOpen,
-  Maximize2
+  Maximize2,
+  Copy,
+  Check,
+  X
 } from 'lucide-react';
 
 export const ADMIN_NAV_MENUS: {
@@ -459,7 +462,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveJadwal = (item: JadwalSurveiMonitoringItem) => {
     if (isReadOnlyRole) return;
     void calendarRepository
-      .saveSchedule(item, currentUser.namaLengkap, currentUser.role)
+      .saveSchedule(item, currentUser.namaLengkap, currentUser.role, currentUser.allowedMenus)
       .then(notifySupabaseSyncResult);
     const updated = StorageService.getJadwalKalender();
     setJadwals(updated);
@@ -505,7 +508,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       kategoriInisiatif: newInisiatif
     };
     void bantuanRepository
-      .save(updatedItem, currentUser.namaLengkap, currentUser.role)
+      .save(updatedItem, currentUser.namaLengkap, currentUser.role, currentUser.allowedMenus)
       .then(notifySupabaseSyncResult);
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
@@ -560,12 +563,189 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newIsAccountActive, setNewIsAccountActive] = useState(true);
   const [userFormError, setUserFormError] = useState('');
   const [visiblePasswordsMap, setVisiblePasswordsMap] = useState<Record<string, boolean>>({});
+  // Temporary in-memory cache of passwords just created/reset in this session (never persisted to localStorage or DB)
+  const [sessionPasswordsMap, setSessionPasswordsMap] = useState<Record<string, string>>({});
+  const [copiedPasswordUserId, setCopiedPasswordUserId] = useState<string | null>(null);
+  const passwordHideTimersRef = useRef<Record<string, number>>({});
+  // Direct Reset Password Modal state
+  const [resetPasswordUser, setResetPasswordUser] = useState<UserAccount | null>(null);
+  const [resetPassValue, setResetPassValue] = useState('');
+  const [resetPassConfirm, setResetPassConfirm] = useState('');
+  const [showResetPassValue, setShowResetPassValue] = useState(false);
+  const [resetPassError, setResetPassError] = useState('');
+  const [isResettingPass, setIsResettingPass] = useState(false);
   const [detailAccessUser, setDetailAccessUser] = useState<UserAccount | null>(null);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [isSavingUser, setIsSavingUser] = useState(false);
   const [userToastMessage, setUserToastMessage] = useState('');
   const [edgeFunctionNotice, setEdgeFunctionNotice] = useState('');
   const [isSyncingUsers, setIsSyncingUsers] = useState(false);
+
+  // Clear temporary password reveal timers & in-memory passwords when unmounting / logging out
+  useEffect(() => {
+    const timers = passwordHideTimersRef.current;
+    return () => {
+      Object.values(timers).forEach(timerId => window.clearTimeout(timerId));
+    };
+  }, []);
+
+  const revealPasswordTemporarily = (userId: string, forceShow?: boolean) => {
+    setVisiblePasswordsMap(prev => {
+      const nextShow = forceShow !== undefined ? forceShow : !prev[userId];
+      if (passwordHideTimersRef.current[userId]) {
+        window.clearTimeout(passwordHideTimersRef.current[userId]);
+        delete passwordHideTimersRef.current[userId];
+      }
+      if (nextShow) {
+        passwordHideTimersRef.current[userId] = window.setTimeout(() => {
+          setVisiblePasswordsMap(curr => ({ ...curr, [userId]: false }));
+          delete passwordHideTimersRef.current[userId];
+        }, 30000);
+      }
+      return { ...prev, [userId]: nextShow };
+    });
+  };
+
+  const handleCopyPassword = async (userId: string, passwordValue: string) => {
+    try {
+      await navigator.clipboard.writeText(passwordValue);
+      setCopiedPasswordUserId(userId);
+      window.setTimeout(() => {
+        setCopiedPasswordUserId(curr => (curr === userId ? null : curr));
+      }, 2000);
+    } catch {
+      // Fallback ignored if clipboard permission is blocked in sandboxed iframe
+    }
+  };
+
+  const generateStrongPassword = (length = 12): string => {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%*';
+    const all = upper + lower + digits + symbols;
+    const randomBytes = new Uint32Array(length);
+    window.crypto.getRandomValues(randomBytes);
+    const chars: string[] = [
+      upper[randomBytes[0] % upper.length],
+      lower[randomBytes[1] % lower.length],
+      digits[randomBytes[2] % digits.length],
+      symbols[randomBytes[3] % symbols.length]
+    ];
+    for (let i = 4; i < length; i++) {
+      chars.push(all[randomBytes[i] % all.length]);
+    }
+    // Fisher-Yates shuffle using crypto random values
+    const shuffleBytes = new Uint32Array(chars.length);
+    window.crypto.getRandomValues(shuffleBytes);
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = shuffleBytes[i] % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  };
+
+  const handleOpenResetPasswordModal = (user: UserAccount) => {
+    setResetPasswordUser(user);
+    setResetPassValue('');
+    setResetPassConfirm('');
+    setShowResetPassValue(true);
+    setResetPassError('');
+  };
+
+  const handleSubmitResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPasswordUser || isResettingPass) return;
+    setResetPassError('');
+
+    const cleanPass = resetPassValue.trim();
+    const cleanConfirm = resetPassConfirm.trim();
+
+    if (cleanPass.length < 8) {
+      setResetPassError('Password baru minimal 8 karakter untuk akun Supabase Auth.');
+      return;
+    }
+
+    if (cleanPass !== cleanConfirm) {
+      setResetPassError('Konfirmasi password baru tidak sama.');
+      return;
+    }
+
+    setIsResettingPass(true);
+    try {
+      const target = resetPasswordUser;
+      const isAuthLinked = isSupabaseUuid(target.id);
+
+      if (isAuthLinked && isSupabaseConfigured()) {
+        const hasSession = await AuthService.hasActiveSupabaseSession();
+        if (!hasSession) {
+          setResetPassError(
+            'Sesi Supabase Auth belum aktif. Silakan logout lalu login kembali sebagai Super Admin.'
+          );
+          return;
+        }
+        if (!isSuperAdmin) {
+          setResetPassError('Hanya Super Admin aktif yang dapat mengganti password akun Supabase Auth.');
+          return;
+        }
+
+        const edgeRes = await AuthService.adminManageUser({
+          action: 'UPDATE',
+          userId: target.id,
+          username: target.username,
+          namaLengkap: target.namaLengkap,
+          email: target.email,
+          password: cleanPass,
+          role: target.role,
+          allowedMenus:
+            Array.isArray(target.allowedMenus) && target.allowedMenus.length > 0
+              ? target.allowedMenus
+              : ALL_MENU_IDS,
+          isActive: target.isEmailVerified
+        });
+
+        if (!edgeRes.success || !edgeRes.user) {
+          setResetPassError(edgeRes.error || 'Gagal mengganti password di Supabase Auth.');
+          return;
+        }
+
+        const updatedUser = edgeRes.user;
+        userRepository.syncCreatedAuthUser(updatedUser, undefined, currentUser.namaLengkap);
+        onUpdateUserAccounts(userAccounts.map(u => (u.id === target.id ? updatedUser : u)));
+        setSessionPasswordsMap(prev => ({ ...prev, [updatedUser.id]: cleanPass }));
+        revealPasswordTemporarily(updatedUser.id, true);
+        setResetPasswordUser(null);
+        setResetPassValue('');
+        setResetPassConfirm('');
+        setUserToastMessage(
+          `Password "@${updatedUser.username}" berhasil diganti di Supabase Auth. Ditampilkan sementara selama 30 detik (tidak disimpan di database sebagai teks biasa).`
+        );
+        window.setTimeout(() => setUserToastMessage(''), 7000);
+        return;
+      }
+
+      // Fallback local / metadata account update
+      const updatedLocalUser: UserAccount = { ...target, password: cleanPass };
+      onUpdateUserAccounts(userAccounts.map(u => (u.id === target.id ? updatedLocalUser : u)));
+      try {
+        StorageService.saveUser(updatedLocalUser, currentUser.namaLengkap);
+      } catch (storageErr) {
+        console.warn('[handleSubmitResetPassword] localStorage save warning:', storageErr);
+      }
+      setSessionPasswordsMap(prev => ({ ...prev, [target.id]: cleanPass }));
+      revealPasswordTemporarily(target.id, true);
+      setResetPasswordUser(null);
+      setResetPassValue('');
+      setResetPassConfirm('');
+      setUserToastMessage(`Password lokal "@${target.username}" berhasil diperbarui.`);
+      window.setTimeout(() => setUserToastMessage(''), 5000);
+    } catch (err) {
+      console.error('[handleSubmitResetPassword] Error:', err);
+      setResetPassError('Terjadi kendala saat memperbarui password. Silakan coba lagi.');
+    } finally {
+      setIsResettingPass(false);
+    }
+  };
 
   const isSupabaseUuid = (id?: string) =>
     Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id));
@@ -1219,16 +1399,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : [...userAccounts, authUser];
           onUpdateUserAccounts(nextUsers);
 
+          if (cleanPassword) {
+            setSessionPasswordsMap(prev => ({ ...prev, [authUser.id]: cleanPassword }));
+            revealPasswordTemporarily(authUser.id, true);
+          }
+
           setEdgeFunctionNotice('');
           setShowAddUserModal(false);
           setEditingUserId(null);
           setUserSearchQuery('');
           setUserToastMessage(
             isEditingAuthUser
-              ? `Akun "@${authUser.username}" berhasil diperbarui di Supabase Auth & tersinkron realtime.`
-              : `Akun "@${authUser.username}" (${authUser.email}) berhasil dibuat di Supabase Auth! Siap login, simpan ke Storage & sinkron realtime di semua perangkat.`
+              ? cleanPassword
+                ? `Akun "@${authUser.username}" & password berhasil diperbarui di Supabase Auth. Password baru ditampilkan sementara selama 30 detik.`
+                : `Akun "@${authUser.username}" berhasil diperbarui di Supabase Auth & tersinkron realtime.`
+              : `Akun "@${authUser.username}" (${authUser.email}) berhasil dibuat di Supabase Auth! Password ditampilkan sementara selama 30 detik.`
           );
-          setTimeout(() => setUserToastMessage(''), 6000);
+          setTimeout(() => setUserToastMessage(''), 7000);
           return;
         }
 
@@ -3443,7 +3630,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const isAllMenus = userMenus.length === ALL_MENU_IDS.length;
                     const isPassVisible = !!visiblePasswordsMap[user.id];
                     const isAuthLinked = isSupabaseUuid(user.id);
-                    const actualPassword = user.password || '';
+                    const sessionTempPassword = sessionPasswordsMap[user.id] || '';
+                    const actualPassword = sessionTempPassword || user.password || '';
+                    const isTemporarySessionPassword = Boolean(sessionTempPassword);
                     const initials = user.namaLengkap
                       .split(' ')
                       .filter(Boolean)
@@ -3505,38 +3694,115 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="font-mono text-slate-700 dark:text-slate-300 text-[11px] font-medium">
                               {user.email}
                             </div>
-                            {isAuthLinked && !actualPassword ? (
-                              <div className="inline-flex items-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200/70 dark:border-emerald-800/70">
-                                <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                <span className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
-                                  Tersimpan aman di Supabase Auth
-                                </span>
-                              </div>
-                            ) : (
-                              <div className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
-                                <KeyRound className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 tracking-wider">
-                                  {isPassVisible ? actualPassword || '-' : '••••••••'}
+                            <div className="flex items-center gap-1.5">
+                              {actualPassword ? (
+                                <div
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                                    isTemporarySessionPassword
+                                      ? 'bg-amber-50/80 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70'
+                                      : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                                  }`}
+                                  title={
+                                    isTemporarySessionPassword
+                                      ? 'Sandi sementara sesi ini (otomatis tersembunyi 30 detik & hilang saat refresh).'
+                                      : 'Password akun lokal.'
+                                  }
+                                >
+                                  <KeyRound
+                                    className={`w-3 h-3 shrink-0 ${
+                                      isTemporarySessionPassword
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-slate-400'
+                                    }`}
+                                  />
+                                  <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-100 tracking-wider select-all">
+                                    {isPassVisible ? actualPassword : '••••••••'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => revealPasswordTemporarily(user.id)}
+                                    className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer ml-0.5"
+                                    title={
+                                      isPassVisible
+                                        ? 'Sembunyikan Password'
+                                        : 'Lihat Password Sementara (30 detik)'
+                                    }
+                                  >
+                                    {isPassVisible ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyPassword(user.id, actualPassword)}
+                                    className="text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-400 cursor-pointer"
+                                    title="Salin Password"
+                                  >
+                                    {copiedPasswordUserId === user.id ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              ) : (
+                                <div
+                                  className="inline-flex items-center gap-1.5 bg-slate-100/90 dark:bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700"
+                                  title="Password lama dienkripsi satu arah oleh Supabase Auth sehingga tidak bisa dibaca ulang. Klik 'Ganti' untuk menetapkan password baru & melihatnya sementara."
+                                >
+                                  <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                                  <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 tracking-wider">
+                                    ••••••••
+                                  </span>
+                                </div>
+                              )}
+
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenResetPasswordModal(user)}
+                                  className="px-2 py-1 rounded-lg text-[10px] font-bold text-[#002B66] dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/70 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  title={
+                                    isAuthLinked
+                                      ? 'Ganti password akun di Supabase Auth & lihat sementara'
+                                      : 'Ganti password akun ini'
+                                  }
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>Ganti</span>
+                                </button>
+                              )}
+                            </div>
+                            {isTemporarySessionPassword ? (
+                              <div className="flex items-center gap-1.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                                <span>
+                                  {isPassVisible
+                                    ? 'Tampil sementara (sembunyi otomatis 30 dtk)'
+                                    : 'Tersimpan sementara di sesi ini'}
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setVisiblePasswordsMap(prev => ({
-                                      ...prev,
-                                      [user.id]: !prev[user.id]
-                                    }))
-                                  }
-                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer ml-1"
-                                  title={isPassVisible ? 'Sembunyikan Password' : 'Lihat Password'}
+                                  onClick={() => {
+                                    setSessionPasswordsMap(prev => {
+                                      const next = { ...prev };
+                                      delete next[user.id];
+                                      return next;
+                                    });
+                                    setVisiblePasswordsMap(prev => ({ ...prev, [user.id]: false }));
+                                  }}
+                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Hapus password sementara dari tampilan sesi ini"
                                 >
-                                  {isPassVisible ? (
-                                    <EyeOff className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Eye className="w-3.5 h-3.5" />
-                                  )}
+                                  <X className="w-3 h-3" />
                                 </button>
                               </div>
-                            )}
+                            ) : isAuthLinked ? (
+                              <div className="text-[10px] text-slate-400">
+                                Terenkripsi di Supabase Auth
+                              </div>
+                            ) : null}
                           </div>
                         </td>
 
@@ -4159,6 +4425,128 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </button>
                     </div>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Modal Cepat: Ganti Password Akun Supabase Auth */}
+            {resetPasswordUser && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
+                  <div className="flex items-start justify-between px-6 pt-5 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <h4 className="text-base font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-[#002B66] dark:text-blue-400" />
+                        <span>Ganti Password Akun</span>
+                      </h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {resetPasswordUser.namaLengkap} (@{resetPasswordUser.username}) &bull;{' '}
+                        <span className="font-mono">{resetPasswordUser.email}</span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setResetPasswordUser(null)}
+                      className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+                      aria-label="Tutup"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSubmitResetPassword} noValidate className="px-6 py-4 space-y-4 text-xs">
+                    <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/50 text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed">
+                      Password lama dienkripsi satu arah oleh Supabase Auth sehingga tidak dapat dibaca kembali. Setelah diganti, password baru dapat <strong>dilihat sementara &amp; disalin</strong> di tabel selama sesi ini (hilang otomatis saat halaman dimuat ulang).
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="font-bold text-slate-700 dark:text-slate-200">
+                          Password Baru <span className="text-red-500">*</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const generated = generateStrongPassword(12);
+                            setResetPassValue(generated);
+                            setResetPassConfirm(generated);
+                            setShowResetPassValue(true);
+                            setResetPassError('');
+                          }}
+                          className="text-[11px] font-bold text-[#002B66] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Buat Otomatis</span>
+                        </button>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showResetPassValue ? 'text' : 'password'}
+                          value={resetPassValue}
+                          onChange={e => {
+                            setResetPassValue(e.target.value);
+                            if (resetPassError) setResetPassError('');
+                          }}
+                          placeholder="Minimal 8 karakter"
+                          className="w-full pl-3 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-800"
+                          autoComplete="new-password"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPassValue(prev => !prev)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                          title={showResetPassValue ? 'Sembunyikan' : 'Tampilkan'}
+                        >
+                          {showResetPassValue ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
+                        Konfirmasi Password Baru <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type={showResetPassValue ? 'text' : 'password'}
+                        value={resetPassConfirm}
+                        onChange={e => {
+                          setResetPassConfirm(e.target.value);
+                          if (resetPassError) setResetPassError('');
+                        }}
+                        placeholder="Ulangi password baru"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-blue-800"
+                        autoComplete="new-password"
+                      />
+                    </div>
+
+                    {resetPassError && (
+                      <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>{resetPassError}</span>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setResetPasswordUser(null)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isResettingPass}
+                        className="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white font-bold text-xs shadow-xs cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        {isResettingPass ? 'Menyimpan...' : 'Simpan Password Baru'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
               </div>
             )}
