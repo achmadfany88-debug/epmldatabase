@@ -698,7 +698,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const { data: updatedProfile, error: updateErr } = await adminClient
+      let { data: updatedProfile, error: updateErr } = await adminClient
         .from('user_profiles')
         .update({
           is_active: nextActive,
@@ -709,8 +709,36 @@ Deno.serve(async (req: Request) => {
         .single();
 
       if (updateErr || !updatedProfile) {
+        const retryRes = await callerClient
+          .from('user_profiles')
+          .update({
+            is_active: nextActive,
+            is_email_verified: nextActive
+          })
+          .eq('id', targetProfile.id)
+          .select('id, username, email, full_name, role, allowed_menus, is_email_verified, is_active, last_login, created_at')
+          .single();
+        if (!retryRes.error && retryRes.data) {
+          updatedProfile = retryRes.data;
+          updateErr = null;
+        } else if (retryRes.error) {
+          updateErr = retryRes.error;
+        }
+      }
+
+      if (updateErr || !updatedProfile) {
+        const detailParts = [
+          updateErr?.code ? `[${updateErr.code}]` : '',
+          updateErr?.message || '',
+          updateErr?.details ? `(${updateErr.details})` : ''
+        ].filter(Boolean);
         return jsonResponse(
-          { success: false, error: 'Gagal memperbarui status aktif pada user_profiles.' },
+          {
+            success: false,
+            error: detailParts.length > 0
+              ? `Gagal memperbarui status aktif pada user_profiles: ${detailParts.join(' ')}`
+              : 'Gagal memperbarui status aktif pada user_profiles.'
+          },
           400,
           origin
         );

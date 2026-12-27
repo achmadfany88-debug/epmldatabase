@@ -739,8 +739,15 @@ export class StorageService {
     items: BantuanItem[],
     duplicateMode: 'upsert' | 'skip' = 'upsert',
     actorName = 'Admin'
-  ): Promise<{ createdCount: number; updatedCount: number; skippedCount: number; totalList: BantuanItem[] }> {
+  ): Promise<{
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    totalList: BantuanItem[];
+    importedItems: BantuanItem[];
+  }> {
     const list = this.getBantuanList();
+    const importedItems: BantuanItem[] = [];
     const now = new Date().toISOString();
     let createdCount = 0;
     let updatedCount = 0;
@@ -774,6 +781,7 @@ export class StorageService {
         item.createdAt = oldItem.createdAt || now;
         item.updatedAt = now;
         list[existingIndex] = item;
+        importedItems.push(item);
         updatedCount++;
       } else {
         const activityEntry = {
@@ -787,6 +795,7 @@ export class StorageService {
         item.createdAt = now;
         item.updatedAt = now;
         list.unshift(item);
+        importedItems.push(item);
         createdCount++;
       }
     }
@@ -806,7 +815,8 @@ export class StorageService {
       createdCount,
       updatedCount,
       skippedCount,
-      totalList: list
+      totalList: list,
+      importedItems
     };
   }
 

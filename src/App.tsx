@@ -182,7 +182,7 @@ export default function App() {
         // Anon/Public visitors on any browser/website: query RLS-safe public views & tables
         const [publicBantuanRes, publicCalendarRes, publicArticleRes, publicConfigRes] =
           await Promise.all([
-            bantuanRepository.listPublic(500),
+            bantuanRepository.listPublic(5000),
             calendarRepository.listPublicSchedules(),
             articleRepository.listPublicPublished(),
             configRepository.getPublicLandingConfig()
@@ -234,7 +234,7 @@ export default function App() {
       // Authenticated Supabase session: hydrate ALL operational tables governed by PostgreSQL RLS
       const [bantuanRes, vendorRes, calendarRes, articleRes, configRes, usersRes, auditRes] =
         await Promise.all([
-          bantuanRepository.list({ page: 1, pageSize: 500 }),
+          bantuanRepository.listAll(5000),
           vendorRepository.listVendors(),
           calendarRepository.listSchedules(),
           articleRepository.listAllArticles(),
@@ -246,7 +246,7 @@ export default function App() {
       const cachePatch: Parameters<typeof StorageService.syncCacheFromSupabase>[0] = {};
 
       if (bantuanRes.source === 'supabase' && bantuanRes.data) {
-        const syncedBantuan = bantuanRes.data.items;
+        const syncedBantuan = bantuanRes.data;
         cachePatch.bantuan = syncedBantuan;
         setBantuanList(syncedBantuan);
         setSelectedDetailBantuan(prev =>
@@ -285,7 +285,7 @@ export default function App() {
       }
 
       // Generate QR code previews on the authoritative synced bantuan list (never overwrites with stale local data)
-      if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.items.length > 0) {
+      if (bantuanRes.source === 'supabase' && bantuanRes.data && bantuanRes.data.length > 0) {
         void StorageService.ensureAllQrCodesGenerated().then(qrHydrated => {
           setBantuanList(qrHydrated);
           setSelectedDetailBantuan(prev =>

@@ -63,6 +63,7 @@ export interface MapVisualizationProps {
    */
   enableAdminTools?: boolean;
   currentUserRole?: UserRole;
+  currentUserAllowedMenus?: string[];
   currentUserName?: string;
 }
 
@@ -822,10 +823,19 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   initialQuarter = 'ALL',
   enableAdminTools = false,
   currentUserRole,
+  currentUserAllowedMenus,
   currentUserName
 }) => {
-  // STRICT RULE: Only Super Admin is permitted to unlock, edit, upload, or reset thematic map boundaries
-  const canEditMap = Boolean(enableAdminTools && currentUserRole === 'Super Admin');
+  // Allow Super Admin or non-read-only roles granted 'MAP' menu access in Supabase
+  const canEditMap = Boolean(
+    enableAdminTools &&
+      (currentUserRole === 'Super Admin' ||
+        (currentUserRole &&
+          currentUserRole !== 'Auditor' &&
+          currentUserRole !== 'Viewer' &&
+          Array.isArray(currentUserAllowedMenus) &&
+          currentUserAllowedMenus.includes('MAP')))
+  );
   const actorName = currentUserName || 'Super Admin';
 
   // 1. Load custom regions & custom base map from localStorage first for instant render,
@@ -944,17 +954,19 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
           clearTimeout(regionsSyncTimerRef.current);
         }
         regionsSyncTimerRef.current = setTimeout(() => {
-          void mapRepository.saveCustomRegions(next, actorName, currentUserRole).then(res => {
-            if (res.success && res.data) {
-              setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
-            }
-          });
+          void mapRepository
+            .saveCustomRegions(next, actorName, currentUserRole, currentUserAllowedMenus)
+            .then(res => {
+              if (res.success && res.data) {
+                setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
+              }
+            });
         }, 650);
 
         return next;
       });
     },
-    [canEditMap, actorName, currentUserRole, broadcastMapSync]
+    [canEditMap, actorName, currentUserRole, currentUserAllowedMenus, broadcastMapSync]
   );
 
   // Helper to update and persist base map config (Super Admin only -> localStorage + auto-sync Supabase)
@@ -975,18 +987,20 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
           clearTimeout(baseMapSyncTimerRef.current);
         }
         baseMapSyncTimerRef.current = setTimeout(() => {
-          void mapRepository.saveCustomBaseMap(next, actorName, currentUserRole).then(res => {
-            if (res.success && res.data) {
-              setBaseMapConfig(curr => ({ ...curr, ...res.data!.baseMap }));
-              setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
-            }
-          });
+          void mapRepository
+            .saveCustomBaseMap(next, actorName, currentUserRole, currentUserAllowedMenus)
+            .then(res => {
+              if (res.success && res.data) {
+                setBaseMapConfig(curr => ({ ...curr, ...res.data!.baseMap }));
+                setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
+              }
+            });
         }, 700);
 
         return next;
       });
     },
-    [canEditMap, actorName, currentUserRole, broadcastMapSync]
+    [canEditMap, actorName, currentUserRole, currentUserAllowedMenus, broadcastMapSync]
   );
 
   // Map View Mode (Thematic by default, optional Google Maps)
@@ -1075,7 +1089,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       const regionRes = await mapRepository.saveCustomRegions(
         latestRegions,
         actorName,
-        currentUserRole
+        currentUserRole,
+        currentUserAllowedMenus
       );
 
       let baseMapError: string | undefined;
@@ -1089,7 +1104,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
         const baseRes = await mapRepository.saveCustomBaseMap(
           latestBaseMap,
           actorName,
-          currentUserRole
+          currentUserRole,
+          currentUserAllowedMenus
         );
         if (!baseRes.success) {
           baseMapError = baseRes.error;
@@ -1111,8 +1127,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
         });
         triggerNotice(
           regionRes.source === 'supabase'
-            ? 'Batas wilayah & layout peta berhasil disimpan ke Supabase dan DIKUNCI (khusus Super Admin).'
-            : 'Batas wilayah peta disimpan lokal & dikunci (Super Admin).'
+            ? 'Batas wilayah & layout peta berhasil disimpan ke Supabase dan DIKUNCI.'
+            : 'Batas wilayah peta disimpan lokal & dikunci.'
         );
       } else {
         triggerNotice(
@@ -1122,7 +1138,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     } finally {
       setIsSavingMapToDb(false);
     }
-  }, [canEditMap, actorName, currentUserRole, broadcastMapSync, triggerNotice]);
+  }, [canEditMap, actorName, currentUserRole, currentUserAllowedMenus, broadcastMapSync, triggerNotice]);
 
   // Handle uploading a new map image file (Super Admin only; auto-compressed & persisted to Supabase Storage + map_custom_regions)
   const handleMapFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1161,18 +1177,27 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
 
       setBaseMapConfig(nextBaseMap);
       baseMapRef.current = nextBaseMap;
-      const saved = await mapRepository.saveCustomBaseMap(nextBaseMap, actorName, currentUserRole);
+      const saved = await mapRepository.saveCustomBaseMap(
+        nextBaseMap,
+        actorName,
+        currentUserRole,
+        currentUserAllowedMenus
+      );
       if (saved.success && saved.data?.baseMap) {
         setBaseMapConfig(prev => ({ ...prev, ...saved.data!.baseMap }));
         setMapLockMeta({ updatedBy: actorName, updatedAt: saved.data.updatedAt });
       }
       broadcastMapSync();
       void SupabaseService.broadcastGlobalSync('map');
-      triggerNotice(
-        compressed.wasCompressed
-          ? `Peta baru "${file.name}" dikompresi (${formatFileSizeKb(compressed.originalSizeBytes)} → ${formatFileSizeKb(compressed.compressedSizeBytes)}), tersimpan ke Supabase & terkunci!`
-          : `Peta baru "${file.name}" berhasil disimpan ke Supabase & langsung terlink ke seluruh perangkat!`
-      );
+      if (!saved.success && saved.error) {
+        triggerNotice(`Peta baru tersimpan lokal, namun gagal sinkron ke Supabase: ${saved.error}`);
+      } else {
+        triggerNotice(
+          compressed.wasCompressed
+            ? `Peta baru "${file.name}" dikompresi (${formatFileSizeKb(compressed.originalSizeBytes)} → ${formatFileSizeKb(compressed.compressedSizeBytes)}), tersimpan ke Supabase & terkunci!`
+            : `Peta baru "${file.name}" berhasil disimpan ke Supabase & langsung terlink ke seluruh perangkat!`
+        );
+      }
     } catch {
       triggerNotice('Gagal memproses file gambar peta. Pastikan format PNG, JPG, WEBP, atau SVG.');
     } finally {
@@ -1204,7 +1229,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
 
   const handleResetBaseMapToDefault = async () => {
     if (!canEditMap) return;
-    await mapRepository.resetCustomBaseMap(currentUserRole);
+    await mapRepository.resetCustomBaseMap(currentUserRole, currentUserAllowedMenus);
     setBaseMapConfig(DEFAULT_BASEMAP_CONFIG);
     baseMapRef.current = DEFAULT_BASEMAP_CONFIG;
     broadcastMapSync();
@@ -1457,7 +1482,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   // Reset all regions to default (Super Admin only)
   const handleResetAllRegions = async () => {
     if (!canEditMap) return;
-    await mapRepository.resetCustomRegions(currentUserRole);
+    await mapRepository.resetCustomRegions(currentUserRole, currentUserAllowedMenus);
     setRegions(DEFAULT_KPW_REGIONS);
     regionsRef.current = DEFAULT_KPW_REGIONS;
     setDraftPoints([]);

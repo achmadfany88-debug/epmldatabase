@@ -62,6 +62,7 @@ import { EditDashboardTab } from './EditDashboardTab';
 import { ArtikelBeritaManagement } from './ArtikelBeritaManagement';
 import { EditPaguModal, PaguLimitsPayload } from './EditPaguModal';
 import { BulkImportBantuanModal } from './BulkImportBantuanModal';
+import { SelfChangePasswordModal } from './SelfChangePasswordModal';
 import { BantuanChartsPanel } from './BantuanChartsPanel';
 import { HasilTrackingMonitoringTab } from './HasilTrackingMonitoringTab';
 import { CriticalAuditTimelineWidget } from './CriticalAuditTimelineWidget';
@@ -134,6 +135,12 @@ export const ADMIN_NAV_MENUS: {
     desc: 'Grafik realisasi anggaran, pagu tahunan & distribusi per pilar'
   },
   {
+    id: 'REKAP',
+    label: 'Pencatatan & Rekapitulasi Penerima',
+    shortLabel: 'Pencatatan Penerima',
+    desc: 'Tabel data penerima bantuan EPML, tambah/edit data & ekspor laporan'
+  },
+  {
     id: 'KALENDER',
     label: 'Kalender Survei Asesmen & Monitoring',
     shortLabel: 'Kalender Survei & Monitoring',
@@ -144,12 +151,6 @@ export const ADMIN_NAV_MENUS: {
     label: 'Peta Sebaran & Geo-Tagging Jatim',
     shortLabel: 'Peta Sebaran Jatim',
     desc: 'Peta tematik 13 wilayah kerja, Pen Tool & update peta kewilayahan'
-  },
-  {
-    id: 'REKAP',
-    label: 'Pencatatan & Rekapitulasi Penerima',
-    shortLabel: 'Pencatatan Penerima',
-    desc: 'Tabel data penerima bantuan EPML, tambah/edit data & ekspor laporan'
   },
   {
     id: 'QR',
@@ -574,6 +575,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [showResetPassValue, setShowResetPassValue] = useState(false);
   const [resetPassError, setResetPassError] = useState('');
   const [isResettingPass, setIsResettingPass] = useState(false);
+  const [isSelfPasswordModalOpen, setIsSelfPasswordModalOpen] = useState(false);
   const [detailAccessUser, setDetailAccessUser] = useState<UserAccount | null>(null);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [isSavingUser, setIsSavingUser] = useState(false);
@@ -1686,9 +1688,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Top Admin Workspace Header */}
       <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0">
-        <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 lg:gap-4">
           {/* Left: Institutional Identity */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 shrink">
             <div className="w-10 h-10 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-slate-200/80 dark:ring-slate-700">
               <img
                 src="/assets/aistudio/Logo_BI_Bulat_27bc9deb.png"
@@ -1697,51 +1699,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                <span className="text-[10px] sm:text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                   Sistem Informasi EPML
                 </span>
                 <span className="text-xs text-slate-300 dark:text-slate-600">&bull;</span>
-                <span className="text-[11px] font-semibold text-blue-900 dark:text-blue-400">
+                <span className="text-[10px] sm:text-[11px] font-semibold text-blue-900 dark:text-blue-400">
                   Panel Administrator
                 </span>
               </div>
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
-                Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur
+              <h1 className="text-sm sm:text-[15px] font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
+                <span className="hidden xl:inline">
+                  Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur
+                </span>
+                <span className="xl:hidden">
+                  KPw Bank Indonesia Prov. Jawa Timur
+                </span>
               </h1>
             </div>
           </div>
 
-          {/* Right: Proportional Utility & Session Controls */}
-          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 sm:gap-2.5">
-            <div className="flex items-center gap-2">
+          {/* Right: Single-Row Proportional Utility & Session Controls */}
+          <div className="flex flex-wrap lg:flex-nowrap items-center justify-between lg:justify-end gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               {/* Sync Logistics Button */}
               <button
+                type="button"
                 onClick={handleSyncLogistics}
                 disabled={syncingLogistics}
                 title="Sinkronisasi status resi dengan API Logistik Pihak Ketiga"
-                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors shadow-2xs cursor-pointer"
+                className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 ${syncingLogistics ? 'animate-spin text-blue-600' : ''}`} />
-                <span>{syncingLogistics ? 'Sinkronisasi...' : 'Sinkronisasi Logistik'}</span>
+                <RefreshCw className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0 ${syncingLogistics ? 'animate-spin text-blue-600' : ''}`} />
+                <span className="hidden sm:inline">
+                  {syncingLogistics ? 'Sinkron...' : 'Sinkronisasi'}
+                </span>
               </button>
 
               {/* Back to Public Landing */}
               <button
+                type="button"
                 onClick={onCloseAdmin}
-                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
+                title="Lihat Tampilan Publik"
+                className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                <span>Lihat Tampilan Publik</span>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span className="hidden sm:inline">Tampilan Publik</span>
               </button>
 
               {/* Icon Controls Group (Dark Mode & Notification Bell) */}
-              <div className="flex items-center gap-1 pl-1 border-l border-slate-200 dark:border-slate-700">
+              <div className="flex items-center gap-0.5 pl-1.5 border-l border-slate-200 dark:border-slate-700 shrink-0">
                 {onToggleDarkMode && (
                   <button
+                    type="button"
                     onClick={onToggleDarkMode}
                     title={darkMode ? 'Beralih ke Mode Terang' : 'Beralih ke Mode Gelap'}
-                    className="w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                    className="w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
                   >
                     {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
                   </button>
@@ -1749,9 +1762,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 {onOpenAnomalyModal && (
                   <button
+                    type="button"
                     onClick={onOpenAnomalyModal}
                     title={(anomalyCount ?? anomalies.length) > 0 ? `${anomalyCount ?? anomalies.length} Anomali Logistik Terdeteksi` : 'Pusat Notifikasi Logistik'}
-                    className="relative w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                    className="relative w-9 h-9 inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
                   >
                     <Bell className="w-4 h-4" />
                     {(anomalyCount ?? anomalies.length) > 0 && (
@@ -1765,16 +1779,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* User Session Profile & Role */}
-            <div className="pl-3 border-l border-slate-200 dark:border-slate-700 flex items-center gap-3">
-              <div className="text-right hidden sm:block leading-tight">
-                <p className="text-xs font-bold text-slate-900 dark:text-slate-100">{currentUser.namaLengkap}</p>
-                <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide mt-0.5">{currentUser.role}</p>
+            {/* User Session Profile & Actions */}
+            <div className="pl-2.5 border-l border-slate-200 dark:border-slate-700 flex items-center gap-2 shrink-0">
+              <div className="text-right hidden sm:block leading-tight max-w-[165px]">
+                <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {currentUser.namaLengkap}
+                </p>
+                <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide mt-0.5 truncate">
+                  {currentUser.role}
+                </p>
               </div>
               <button
+                type="button"
+                onClick={() => setIsSelfPasswordModalOpen(true)}
+                title="Ganti Password Akun Saya"
+                className="h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#002B66] dark:text-blue-400 shrink-0" />
+                <span className="hidden xl:inline">Ganti Password</span>
+                <span className="hidden sm:inline xl:hidden">Password</span>
+              </button>
+              <button
+                type="button"
                 onClick={onLogout}
                 title="Keluar Sesi Aman"
-                className="h-9 px-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-400 text-xs font-bold inline-flex items-center justify-center transition-colors cursor-pointer"
+                className="h-9 px-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-400 text-xs font-bold inline-flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 Keluar
               </button>
@@ -1820,6 +1849,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               )}
 
+              {userAllowedMenus.includes('REKAP') && (
+                <button
+                  onClick={() => setActiveTab('REKAP')}
+                  className={`w-auto md:w-full whitespace-nowrap md:whitespace-normal shrink-0 text-left px-3.5 py-2.5 rounded-xl font-medium transition-all text-xs flex items-center gap-2.5 ${
+                    activeTab === 'REKAP'
+                      ? 'bg-blue-900 text-white font-bold shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 bg-slate-50 md:bg-transparent'
+                  }`}
+                >
+                  <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'REKAP' ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`} />
+                  <span className="truncate">Pencatatan & Rekapitulasi Penerima</span>
+                </button>
+              )}
+
               {userAllowedMenus.includes('KALENDER') && (
                 <button
                   onClick={() => setActiveTab('KALENDER')}
@@ -1852,20 +1895,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <MapPin className={`w-4 h-4 shrink-0 ${activeTab === 'MAP' ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`} />
                   <span className="truncate">Peta Sebaran & Geo-Tagging Jatim</span>
-                </button>
-              )}
-
-              {userAllowedMenus.includes('REKAP') && (
-                <button
-                  onClick={() => setActiveTab('REKAP')}
-                  className={`w-auto md:w-full whitespace-nowrap md:whitespace-normal shrink-0 text-left px-3.5 py-2.5 rounded-xl font-medium transition-all text-xs flex items-center gap-2.5 ${
-                    activeTab === 'REKAP'
-                      ? 'bg-blue-900 text-white font-bold shadow-xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 bg-slate-50 md:bg-transparent'
-                  }`}
-                >
-                  <FileText className={`w-4 h-4 shrink-0 ${activeTab === 'REKAP' ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`} />
-                  <span className="truncate">Pencatatan & Rekapitulasi Penerima</span>
                 </button>
               )}
 
@@ -2550,8 +2579,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onFilterKabupaten={kab => setFilterKabupaten(kab)}
               onSelectBantuan={item => onOpenDetailBantuan(item)}
               heightClass="h-[640px]"
-              enableAdminTools={currentUser.role === 'Super Admin'}
+              enableAdminTools={!isReadOnlyRole && userAllowedMenus.includes('MAP')}
               currentUserRole={currentUser.role}
+              currentUserAllowedMenus={currentUser.allowedMenus}
               currentUserName={currentUser.namaLengkap || currentUser.username}
             />
           </div>
@@ -3473,6 +3503,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <HasilTrackingMonitoringTab
             bantuanList={bantuanList}
             currentActorName={currentUser.namaLengkap}
+            currentUserRole={currentUser.role}
+            currentUserAllowedMenus={currentUser.allowedMenus}
+            onSyncError={err => notifySupabaseSyncResult({ success: false, error: err })}
             onRefreshData={onRefreshData}
             onOpenDetailBantuan={onOpenDetailBantuan}
             onOpenQrScanner={onOpenQrScanner}
@@ -3785,6 +3818,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    if (passwordHideTimersRef.current[user.id]) {
+                                      window.clearTimeout(passwordHideTimersRef.current[user.id]);
+                                      delete passwordHideTimersRef.current[user.id];
+                                    }
                                     setSessionPasswordsMap(prev => {
                                       const next = { ...prev };
                                       delete next[user.id];
@@ -5405,9 +5442,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onClose={() => setIsBulkImportCsvOpen(false)}
         existingBantuanList={bantuanList}
         actorName={currentUser.namaLengkap}
-        onImportComplete={summaryMsg => {
-          setBulkImportSuccessMessage(summaryMsg);
+        actorRole={currentUser.role}
+        actorAllowedMenus={currentUser.allowedMenus}
+        onImportComplete={(summaryMsg, hasSyncError) => {
+          if (hasSyncError) {
+            setSupabaseSyncError(summaryMsg);
+          } else {
+            setBulkImportSuccessMessage(summaryMsg);
+          }
           onRefreshData();
+          if (onHydrateFromSupabase) {
+            void onHydrateFromSupabase();
+          }
         }}
       />
 
@@ -5553,6 +5599,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         item={selectedItemsDetail}
         onClose={() => setSelectedItemsDetail(null)}
         onOpenFullDetail={onOpenDetailBantuan}
+      />
+
+      {/* Self-Service Change Password Modal (All Logged-In Roles) */}
+      <SelfChangePasswordModal
+        isOpen={isSelfPasswordModalOpen}
+        currentUser={currentUser}
+        onClose={() => setIsSelfPasswordModalOpen(false)}
+        onPasswordChanged={(message, source) => {
+          setSyncMessage(message);
+          window.setTimeout(() => {
+            setSyncMessage(prev => (prev === message ? '' : prev));
+          }, 6000);
+          onRefreshData();
+          if (source === 'supabase' && onHydrateFromSupabase) {
+            void onHydrateFromSupabase();
+          }
+        }}
       />
     </div>
   );

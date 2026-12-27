@@ -118,6 +118,7 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
   });
 
   const [uploadFeedback, setUploadFeedback] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
 
   // Statistics
   const totalArticles = artikelList.length;
@@ -162,6 +163,7 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
       tampilkanDiBeranda: true
     });
     setUploadFeedback(null);
+    setFormError('');
     setIsFormModalOpen(true);
   };
 
@@ -182,6 +184,7 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
       tampilkanDiBeranda: item.tampilkanDiBeranda !== undefined ? item.tampilkanDiBeranda : true
     });
     setUploadFeedback(null);
+    setFormError('');
     setIsFormModalOpen(true);
   };
 
@@ -232,9 +235,10 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.judul.trim() || !formData.ringkasan.trim()) {
-      alert('Judul dan ringkasan artikel wajib diisi!');
+      setFormError('Judul dan ringkasan artikel wajib diisi!');
       return;
     }
+    setFormError('');
 
     const payload: ArtikelItem = {
       id: formData.id || editingItem?.id || `ART-${Date.now().toString().slice(-4)}`,
@@ -583,6 +587,22 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
 
             {/* Modal Form Body */}
             <form onSubmit={handleSubmitForm} className="p-5 sm:p-6 space-y-5 max-h-[78vh] overflow-y-auto text-xs">
+              {formError && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+                >
+                  <span>{formError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setFormError('')}
+                    className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+                    aria-label="Tutup pesan validasi"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {/* Row 1: Judul Artikel */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -593,7 +613,10 @@ export const ArtikelBeritaManagement: React.FC<ArtikelBeritaManagementProps> = (
                   required
                   placeholder="Contoh: Digitalisasi Santri Pesantren Mojokerto: Bantuan Smart Board & Agribisnis Hidroponik"
                   value={formData.judul}
-                  onChange={e => setFormData({ ...formData, judul: e.target.value })}
+                  onChange={e => {
+                    if (formError) setFormError('');
+                    setFormData({ ...formData, judul: e.target.value });
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-800 font-semibold"
                 />
               </div>

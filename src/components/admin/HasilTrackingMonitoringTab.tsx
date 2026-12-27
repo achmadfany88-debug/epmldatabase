@@ -8,7 +8,8 @@ import {
   BantuanItem,
   StatusKondisiFisik,
   KondisiItemBarang,
-  KondisiUnitSatuan
+  KondisiUnitSatuan,
+  UserRole
 } from '../../types';
 import { StorageService } from '../../services/storageService';
 import { bantuanRepository } from '../../services/repositories';
@@ -49,6 +50,9 @@ import { RankingBarangBantuanModal } from './RankingBarangBantuanModal';
 interface HasilTrackingMonitoringTabProps {
   bantuanList: BantuanItem[];
   currentActorName: string;
+  currentUserRole?: UserRole;
+  currentUserAllowedMenus?: string[];
+  onSyncError?: (errorMessage: string) => void;
   onRefreshData: () => void;
   onOpenDetailBantuan: (item: BantuanItem) => void;
   onOpenQrScanner: (bantuanId?: string) => void;
@@ -66,6 +70,9 @@ const KONDISI_OPTIONS: StatusKondisiFisik[] = [
 export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProps> = ({
   bantuanList,
   currentActorName,
+  currentUserRole,
+  currentUserAllowedMenus,
+  onSyncError,
   onRefreshData,
   onOpenDetailBantuan,
   onOpenQrScanner
@@ -92,6 +99,10 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
   const [draftItemsMap, setDraftItemsMap] = useState<Record<string, KondisiItemBarang[]>>({});
   const [draftGlobalNoteMap, setDraftGlobalNoteMap] = useState<Record<string, string>>({});
   const [savedBannerInfo, setSavedBannerInfo] = useState<{
+    bantuanId: string;
+    message: string;
+  } | null>(null);
+  const [syncErrorInfo, setSyncErrorInfo] = useState<{
     bantuanId: string;
     message: string;
   } | null>(null);
@@ -433,7 +444,7 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
   };
 
   // Save the per-unit ("Update Satuan") changes for a specific item
-  const handleSaveUnitEditor = (
+  const handleSaveUnitEditor = async (
     bantuan: BantuanItem,
     targetItem: KondisiItemBarang,
     allItems: KondisiItemBarang[]
@@ -491,18 +502,36 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
       updatedItems
     );
     if (updatedBantuan) {
-      void bantuanRepository.save(updatedBantuan, currentActorName);
+      setActiveUnitEditorKey(null);
+      setSyncErrorInfo(null);
+      const res = await bantuanRepository.save(
+        updatedBantuan,
+        currentActorName,
+        currentUserRole,
+        currentUserAllowedMenus
+      );
+      onRefreshData();
+      if (!res.success && res.error) {
+        setSavedBannerInfo(null);
+        setSyncErrorInfo({
+          bantuanId: bantuan.id,
+          message: `Tersimpan lokal, namun sinkronisasi Supabase gagal: ${res.error}`
+        });
+        onSyncError?.(res.error);
+        return;
+      }
+      setSavedBannerInfo({
+        bantuanId: bantuan.id,
+        message: `Rincian satuan "${targetItem.namaBarang}" (${draftUnitsState.length} ${targetItem.satuan}) berhasil diperbarui secara detail per unit!`
+      });
+      setTimeout(() => {
+        setSavedBannerInfo(prev => (prev?.bantuanId === bantuan.id ? null : prev));
+      }, 4000);
+      return;
     }
 
     setActiveUnitEditorKey(null);
-    setSavedBannerInfo({
-      bantuanId: bantuan.id,
-      message: `Rincian satuan "${targetItem.namaBarang}" (${draftUnitsState.length} ${targetItem.satuan}) berhasil diperbarui secara detail per unit!`
-    });
     onRefreshData();
-    setTimeout(() => {
-      setSavedBannerInfo(prev => (prev?.bantuanId === bantuan.id ? null : prev));
-    }, 4000);
   };
 
   // Start bulk editing for all items of a recipient
@@ -577,7 +606,7 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
     });
   };
 
-  const handleSaveRecipientItems = (bantuan: BantuanItem) => {
+  const handleSaveRecipientItems = async (bantuan: BantuanItem) => {
     const updatedItems = draftItemsMap[bantuan.id];
     if (!updatedItems || updatedItems.length === 0) return;
 
@@ -611,22 +640,59 @@ export const HasilTrackingMonitoringTab: React.FC<HasilTrackingMonitoringTabProp
       updatedItems
     );
     if (updatedBantuan) {
-      void bantuanRepository.save(updatedBantuan, currentActorName);
+      setEditingBantuanId(null);
+      setSyncErrorInfo(null);
+      const res = await bantuanRepository.save(
+        updatedBantuan,
+        currentActorName,
+        currentUserRole,
+        currentUserAllowedMenus
+      );
+      onRefreshData();
+      if (!res.success && res.error) {
+        setSavedBannerInfo(null);
+        setSyncErrorInfo({
+          bantuanId: bantuan.id,
+          message: `Tersimpan lokal, namun sinkronisasi Supabase gagal: ${res.error}`
+        });
+        onSyncError?.(res.error);
+        return;
+      }
+      setSavedBannerInfo({
+        bantuanId: bantuan.id,
+        message: `Seluruh kondisi barang untuk ${bantuan.namaPenerima} berhasil diperbarui!`
+      });
+      setTimeout(() => {
+        setSavedBannerInfo(prev => (prev?.bantuanId === bantuan.id ? null : prev));
+      }, 3500);
+      return;
     }
 
     setEditingBantuanId(null);
-    setSavedBannerInfo({
-      bantuanId: bantuan.id,
-      message: `Seluruh kondisi barang untuk ${bantuan.namaPenerima} berhasil diperbarui!`
-    });
     onRefreshData();
-    setTimeout(() => {
-      setSavedBannerInfo(prev => (prev?.bantuanId === bantuan.id ? null : prev));
-    }, 3500);
   };
 
   return (
     <div className="space-y-5 animate-in fade-in duration-150">
+      {syncErrorInfo && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+            <span className="font-medium leading-relaxed">{syncErrorInfo.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncErrorInfo(null)}
+            className="text-red-500 hover:text-red-700 dark:hover:text-red-300 cursor-pointer shrink-0"
+            aria-label="Tutup peringatan sinkronisasi"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Top Header Banner */}
       <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div className="space-y-1 max-w-3xl">

@@ -201,7 +201,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
       kategoriInisiatif: newInisiatif
     };
     void bantuanRepository
-      .save(updatedItem, currentUser.namaLengkap, currentUser.role)
+      .save(updatedItem, currentUser.namaLengkap, currentUser.role, currentUser.allowedMenus)
       .then(async res => {
         if (!res.success && res.error) {
           onShowToast?.(`Tersimpan lokal, sinkronisasi Supabase tertunda: ${res.error}`, 'error');
@@ -235,14 +235,16 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
     }
   };
 
-  const handleBulkImportComplete = async (summaryMessage: string) => {
+  const handleBulkImportComplete = async (summaryMessage: string, hasSyncError?: boolean) => {
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
     if (onHydrateFromSupabase) {
       await onHydrateFromSupabase();
     }
-    setBulkImportSuccessMessage(summaryMessage);
-    onShowToast?.(summaryMessage, 'info');
+    if (!hasSyncError) {
+      setBulkImportSuccessMessage(summaryMessage);
+    }
+    onShowToast?.(summaryMessage, hasSyncError ? 'error' : 'info');
   };
 
   return (
@@ -324,17 +326,6 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-
-            {!isReadOnlyRole && (
-              <button
-                type="button"
-                onClick={onOpenCreateBantuan}
-                className="h-9 px-4 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Penerima</span>
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -830,8 +821,10 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
         onClose={() => setIsBulkImportCsvOpen(false)}
         existingBantuanList={bantuanList}
         actorName={currentUser.namaLengkap}
-        onImportComplete={summaryMessage => {
-          void handleBulkImportComplete(summaryMessage);
+        actorRole={currentUser.role}
+        actorAllowedMenus={currentUser.allowedMenus}
+        onImportComplete={(summaryMessage, hasSyncError) => {
+          void handleBulkImportComplete(summaryMessage, hasSyncError);
         }}
       />
 

@@ -195,6 +195,16 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
     };
   }, [selectedVideoYear]);
 
+  const persistConfigWithFeedback = (nextConfig: LandingPageConfig) => {
+    void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap).then(res => {
+      if (!res.success && res.error) {
+        setSaveError(res.error);
+      } else {
+        setSaveError('');
+      }
+    });
+  };
+
   const handleSelectOrRolloverBudgetYear = async (targetYear: number, createInDriveNow = true) => {
     const validYear = setActiveBudgetYear(targetYear);
     setSelectedVideoYear(validYear);
@@ -208,7 +218,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
       driveVideoYearFolderUrl: existingEntry?.videoYearFolderUrl || config.driveVideoYearFolderUrl
     };
     setConfig(nextConfig);
-    void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
+    persistConfigWithFeedback(nextConfig);
     onUpdateLandingConfig(nextConfig);
 
     if (!createInDriveNow) return;
@@ -233,7 +243,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
         driveVideoYearFolderUrl: entry.videoYearFolderUrl
       };
       setConfig(syncedConfig);
-      void configRepository.saveSystemConfig(syncedConfig, currentUser.namaLengkap);
+      persistConfigWithFeedback(syncedConfig);
       onUpdateLandingConfig(syncedConfig);
       setVideoSavedNotice(
         `Folder Tahun Anggaran "${entry.folderName}" otomatis dibuat & disiapkan di Arsip Video dan Arsip Foto Google Drive!`
@@ -481,7 +491,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
           driveVideoFileId: driveUploaded.fileId,
           driveVideoWebViewLink: driveUploaded.webViewLink
         };
-        void configRepository.saveSystemConfig(savedConfig, currentUser.namaLengkap);
+        persistConfigWithFeedback(savedConfig);
         setConfig(savedConfig);
         onUpdateLandingConfig(savedConfig);
         setVideoSavedNotice(
@@ -703,7 +713,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                   '/src/assets/images/bi_jatim_hero_1793505598999.jpg'
               };
               setConfig(nextConfig);
-              void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
+              persistConfigWithFeedback(nextConfig);
               onUpdateLandingConfig(nextConfig);
             }}
             className={`p-4 rounded-xl border-2 text-left transition-all cursor-pointer relative ${
@@ -746,7 +756,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                 backgroundUrl: config.heroVideoUrl || PRESET_VIDEOS[0].url
               };
               setConfig(nextConfig);
-              void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
+              persistConfigWithFeedback(nextConfig);
               onUpdateLandingConfig(nextConfig);
             }}
             className={`p-4 rounded-xl border-2 text-left transition-all cursor-pointer relative ${
@@ -1049,7 +1059,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                         driveVideoYearFolderUrl: entry.videoYearFolderUrl
                       };
                       setConfig(nextCfg);
-                      void configRepository.saveSystemConfig(nextCfg, currentUser.namaLengkap);
+                      persistConfigWithFeedback(nextCfg);
                       onUpdateLandingConfig(nextCfg);
                       setVideoSavedNotice(
                         `Google Drive terhubung! Folder "${entry.folderName}" telah disiapkan otomatis di Arsip Video & Arsip Foto.`
@@ -1368,7 +1378,7 @@ export const EditDashboardTab: React.FC<EditDashboardTabProps> = ({
                           uploadedVideoSize: undefined
                         };
                         setConfig(nextConfig);
-                        void configRepository.saveSystemConfig(nextConfig, currentUser.namaLengkap);
+                        persistConfigWithFeedback(nextConfig);
                         onUpdateLandingConfig(nextConfig);
                         setVideoSavedNotice(`Preset video "${pv.label}" dipilih & disimpan.`);
                         setTimeout(() => setVideoSavedNotice(''), 4000);

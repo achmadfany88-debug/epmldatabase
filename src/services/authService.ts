@@ -518,4 +518,185 @@ export class AuthService {
       };
     }
   }
+
+  /**
+   * Allows any active logged-in user (including non-Super Admin roles) to securely
+   * change their own password after re-verifying their current password.
+   * Primary source of truth is Supabase Auth (`auth.users`); never persists plaintext
+   * passwords into `user_profiles`, `localStorage`, or audit logs.
+   */
+  static async changeOwnPassword(params: {
+    currentPassword: string;
+    newPassword: string;
+    currentUser: UserAccount;
+  }): Promise<{
+    success: boolean;
+    source?: 'supabase' | 'local_fallback';
+    error?: string;
+  }> {
+    const currentPassword = params.currentPassword;
+    const newPassword = params.newPassword;
+    const currentUser = params.currentUser;
+
+    if (!currentPassword) {
+      return {
+        success: false,
+        error: 'Password saat ini wajib diisi untuk verifikasi identitas.'
+      };
+    }
+
+    if (newPassword.trim().length < 8) {
+      return {
+        success: false,
+        error: 'Password baru minimal 8 karakter.'
+      };
+    }
+
+    if (newPassword === currentPassword) {
+      return {
+        success: false,
+        error: 'Password baru harus berbeda dari password saat ini.'
+      };
+    }
+
+    const uuidRegex =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+    if (isSupabaseConfigured()) {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      const sessionUser = !sessionErr ? sessionData.session?.user : null;
+
+      if (sessionUser?.email) {
+        try {
+          // 1. Re-authenticate with current password so an unlocked session alone cannot swap credentials
+          const { error: verifyErr } = await supabase.auth.signInWithPassword({
+            email: sessionUser.email,
+            password: currentPassword
+          });
+
+          if (verifyErr) {
+            const vMsg = verifyErr.message || '';
+            if (/invalid login credentials/i.test(vMsg)) {
+              return {
+                success: false,
+                error: 'Password saat ini tidak sesuai. Silakan periksa kembali.'
+              };
+            }
+            if (/too many requests|rate limit/i.test(vMsg)) {
+              return {
+                success: false,
+                error: 'Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.'
+              };
+            }
+            return {
+              success: false,
+              error: `Verifikasi password saat ini gagal: ${formatSupabaseError(verifyErr, vMsg)}`
+            };
+          }
+
+          // 2. Update the authenticated user's own password in Supabase Auth (server-hashed in auth.users)
+          const { error: updateErr } = await supabase.auth.updateUser({
+            password: newPassword
+          });
+
+          if (updateErr) {
+            const uMsg = updateErr.message || '';
+            if (/different from the old password|same as the old password/i.test(uMsg)) {
+              return {
+                success: false,
+                error: 'Password baru harus berbeda dari password saat ini.'
+              };
+            }
+            if (/weak|short|character/i.test(uMsg)) {
+              return {
+                success: false,
+                error: 'Password baru terlalu lemah. Gunakan minimal 8 karakter dengan kombinasi huruf dan angka.'
+              };
+            }
+            return {
+              success: false,
+              error: `Gagal menyimpan password baru di Supabase Auth: ${formatSupabaseError(updateErr, uMsg)}`
+            };
+          }
+
+          // 3. Record metadata-only audit log (NEVER include password values)
+          const auditDetail = `Pengguna "${currentUser.namaLengkap || currentUser.username}" memperbarui password akunnya secara mandiri di Supabase Auth.`;
+          void supabase.from('system_audit_logs').insert({
+            username: currentUser.username,
+            role: currentUser.role,
+            performed_by: sessionUser.id,
+            ip_address: 'Supabase Auth',
+            aksi: 'PASSWORD_SELF_CHANGED',
+            target: `Akun Sendiri (${sessionUser.email})`,
+            detail: auditDetail,
+            status: 'SUCCESS'
+          });
+          StorageService.logAudit({
+            username: currentUser.username,
+            role: currentUser.role,
+            aksi: 'PASSWORD_SELF_CHANGED',
+            target: `Akun Sendiri (${sessionUser.email})`,
+            detail: auditDetail,
+            status: 'SUCCESS'
+          });
+
+          return { success: true, source: 'supabase' };
+        } catch (err) {
+          return {
+            success: false,
+            error: `Gagal menghubungi Supabase Auth: ${formatSupabaseError(err)}`
+          };
+        }
+      }
+
+      // If this account is a Supabase UUID account but session is missing/expired, refuse silent local fallback
+      if (uuidRegex.test(currentUser.id)) {
+        return {
+          success: false,
+          error:
+            'Sesi login Supabase Auth belum aktif atau telah berakhir. Silakan Keluar lalu masuk kembali menggunakan Email & Password Anda untuk mengganti password.'
+        };
+      }
+    }
+
+    // Legacy local-only account fallback (when running without a live Supabase Auth account)
+    const users = StorageService.getUsers();
+    const matched = users.find(
+      u =>
+        u.id === currentUser.id ||
+        u.username.toLowerCase() === currentUser.username.toLowerCase()
+    );
+
+    if (!matched) {
+      return {
+        success: false,
+        error: 'Data akun tidak ditemukan di sistem.'
+      };
+    }
+
+    const expectedPass =
+      matched.password || (matched.username === 'Admin' ? 'Admin' : 'Admin123');
+    if (currentPassword.trim() !== expectedPass) {
+      return {
+        success: false,
+        error: 'Password saat ini tidak sesuai. Silakan periksa kembali.'
+      };
+    }
+
+    const updatedUser: UserAccount = {
+      ...matched,
+      password: newPassword.trim()
+    };
+    StorageService.saveUser(updatedUser, currentUser.username);
+    StorageService.logAudit({
+      username: currentUser.username,
+      role: currentUser.role,
+      aksi: 'PASSWORD_SELF_CHANGED',
+      target: `Akun Lokal (${matched.username})`,
+      detail: `Pengguna "${currentUser.namaLengkap || currentUser.username}" memperbarui password akun lokalnya secara mandiri.`,
+      status: 'SUCCESS'
+    });
+
+    return { success: true, source: 'local_fallback' };
+  }
 }

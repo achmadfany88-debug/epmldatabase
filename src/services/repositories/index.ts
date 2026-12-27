@@ -25,8 +25,17 @@ import {
 } from '../../types';
 
 // =============================================================================
-// SHARED TYPES & PAGINATION CONTRACTS
+// SHARED TYPES, VALIDATORS & PAGINATION CONTRACTS
 // =============================================================================
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function canMutateMap(actorRole?: UserRole, actorAllowedMenus?: string[]): boolean {
+  if (actorRole === 'Super Admin') return true;
+  if (!actorRole || actorRole === 'Auditor' || actorRole === 'Viewer') return false;
+  return Array.isArray(actorAllowedMenus) && actorAllowedMenus.includes('MAP');
+}
 
 export interface RepositoryResult<T> {
   success: boolean;
@@ -502,12 +511,52 @@ export const bantuanRepository = {
   },
 
   /**
+   * Fetches all active bantuan rows from Supabase across pages (chunk size 500)
+   * so dashboards and totals never silently truncate past 500 records.
+   */
+  async listAll(maxRows: number = 5000): Promise<RepositoryResult<BantuanItem[]>> {
+    const chunkSize = 500;
+    const hardLimit = Math.min(10000, Math.max(chunkSize, maxRows));
+    const collected: BantuanItem[] = [];
+    let page = 1;
+    let total = 0;
+
+    while (collected.length < hardLimit) {
+      const res = await this.list({ page, pageSize: chunkSize });
+      if (res.source !== 'supabase' || !res.data) {
+        if (page === 1) {
+          return {
+            success: res.success,
+            source: res.source,
+            error: res.error,
+            data: res.data?.items || StorageService.getBantuanList()
+          };
+        }
+        break;
+      }
+      total = res.data.total;
+      collected.push(...res.data.items);
+      if (res.data.items.length < chunkSize || collected.length >= total) {
+        break;
+      }
+      page++;
+    }
+
+    return {
+      success: true,
+      source: 'supabase',
+      data: collected.slice(0, hardLimit)
+    };
+  },
+
+  /**
    * Public/anon-safe read for unauthenticated visitors (Landing Page, Map, Tracking, Kalender)
    * on any browser/device/website. Queries `v_public_bantuan` (no PII `no_hp`) first,
-   * falling back to direct `bantuan` read if an anon SELECT policy is configured.
+   * paginating in chunks of 500 so public stats stay accurate beyond 500 records.
    */
-  async listPublic(limit: number = 500): Promise<RepositoryResult<BantuanItem[]>> {
-    const safeLimit = Math.min(1000, Math.max(1, limit));
+  async listPublic(limit: number = 5000): Promise<RepositoryResult<BantuanItem[]>> {
+    const safeLimit = Math.min(10000, Math.max(1, limit));
+    const chunkSize = Math.min(500, safeLimit);
 
     if (isSupabaseConfigured()) {
       const localAll = StorageService.getBantuanList();
@@ -515,23 +564,41 @@ export const bantuanRepository = {
 
       let viewFailureMsg: string | undefined;
       try {
-        const { data: viewData, error: viewErr } = await supabase
-          .from('v_public_bantuan')
-          .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
-          .order('tahun', { ascending: false })
-          .order('created_at', { ascending: false })
-          .limit(safeLimit);
+        const collected: Record<string, any>[] = [];
+        let offset = 0;
+        let viewErrOut: { code?: string; message?: string } | null = null;
 
-        if (!viewErr && Array.isArray(viewData)) {
+        while (offset < safeLimit) {
+          const { data: viewData, error: viewErr } = await supabase
+            .from('v_public_bantuan')
+            .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
+            .order('tahun', { ascending: false })
+            .order('created_at', { ascending: false })
+            .range(offset, Math.min(offset + chunkSize - 1, safeLimit - 1));
+
+          if (viewErr) {
+            viewErrOut = viewErr;
+            break;
+          }
+          if (!Array.isArray(viewData) || viewData.length === 0) {
+            break;
+          }
+          collected.push(...viewData);
+          if (viewData.length < chunkSize) break;
+          offset += chunkSize;
+        }
+
+        if (!viewErrOut) {
           return {
             success: true,
             source: 'supabase',
-            data: viewData.map((row: Record<string, any>) => {
+            data: collected.map((row: Record<string, any>) => {
               const legacyKey = row.legacy_id || row.id;
               return mapDbRowToBantuanItem(row, localMap.get(legacyKey));
             })
           };
         }
+        const viewErr = viewErrOut;
         if (viewErr) {
           viewFailureMsg = formatSupabaseError(viewErr);
           console.warn(
@@ -594,8 +661,7 @@ export const bantuanRepository = {
 
     if (isSupabaseConfigured()) {
       try {
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanId);
+        const isUuid = UUID_REGEX.test(cleanId);
         const query = supabase
           .from('bantuan')
           .select(BANTUAN_SELECT_COLUMNS)
@@ -915,12 +981,14 @@ export const bantuanRepository = {
               }
             });
 
+            const childSyncErrors: string[] = [];
             if (itemRows.length > 0) {
               const { error: itemErr } = await supabase
                 .from('bantuan_items')
                 .upsert(itemRows, { onConflict: 'id' });
               if (itemErr) {
                 console.warn('[bantuanRepository.save] bantuan_items sync warning:', itemErr.message);
+                childSyncErrors.push(`Rincian barang (bantuan_items): ${formatSupabaseError(itemErr)}`);
               }
             }
             if (unitRows.length > 0) {
@@ -929,6 +997,7 @@ export const bantuanRepository = {
                 .upsert(unitRows, { onConflict: 'id' });
               if (unitErr) {
                 console.warn('[bantuanRepository.save] bantuan_unit_satuan sync warning:', unitErr.message);
+                childSyncErrors.push(`Unit satuan (bantuan_unit_satuan): ${formatSupabaseError(unitErr)}`);
               }
             }
             if (aliasRows.length > 0) {
@@ -937,7 +1006,17 @@ export const bantuanRepository = {
                 .upsert(aliasRows, { onConflict: 'qr_code' });
               if (aliasErr) {
                 console.warn('[bantuanRepository.save] unit_qr_aliases sync warning:', aliasErr.message);
+                childSyncErrors.push(`Alias QR (unit_qr_aliases): ${formatSupabaseError(aliasErr)}`);
               }
+            }
+            if (childSyncErrors.length > 0) {
+              void SupabaseService.broadcastGlobalSync('bantuan');
+              return {
+                success: false,
+                data: item,
+                error: `Data induk tersimpan, namun sebagian rincian gagal sinkron ke Supabase: ${childSyncErrors.join(' | ')}`,
+                source: 'supabase'
+              };
             }
           }
 
@@ -1949,10 +2028,7 @@ export const calendarRepository = {
         };
       }
       try {
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
-            scheduleId
-          );
+        const isUuid = UUID_REGEX.test(scheduleId);
         const query = supabase.from('jadwal_survei_monitoring').delete();
         const { error } = isUuid
           ? await query.eq('id', scheduleId)
@@ -2889,10 +2965,7 @@ export const userRepository = {
 
     if (isSupabaseConfigured()) {
       try {
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
-            user.id
-          );
+        const isUuid = UUID_REGEX.test(user.id);
         let existingProfileId: string | null = null;
         if (isUuid) {
           const { data } = await supabase
@@ -3044,10 +3117,7 @@ export const userRepository = {
 
     if (isSupabaseConfigured() && updatedLocal) {
       try {
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
-            userId
-          );
+        const isUuid = UUID_REGEX.test(userId);
 
         const { data: profileRow } = isUuid
           ? await supabase.from('user_profiles').select('id').eq('id', userId).maybeSingle()
@@ -3114,10 +3184,7 @@ export const userRepository = {
 
     if (isSupabaseConfigured()) {
       try {
-        const isUuid =
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[89ab][0-9a-f]{12}$/i.test(
-            userId
-          );
+        const isUuid = UUID_REGEX.test(userId);
 
         // Delete managed account row if present
         const tokenHash = `${MANAGED_USER_TOKEN_PREFIX}${userId}`;
@@ -3305,12 +3372,13 @@ export const mapRepository = {
   async saveCustomRegions<TRegion = any>(
     regions: TRegion[],
     actorName: string,
-    actorRole?: UserRole
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
   ): Promise<RepositoryResult<{ regions: TRegion[]; isLocked: boolean; updatedAt: string }>> {
-    if (actorRole !== 'Super Admin') {
+    if (!canMutateMap(actorRole, actorAllowedMenus)) {
       return {
         success: false,
-        error: 'Akses ditolak: Hanya akun Super Admin yang dapat mengubah atau mengunci batas wilayah Peta Tematik.',
+        error: 'Akses ditolak: Hanya Super Admin atau akun dengan hak akses menu MAP yang dapat mengubah atau mengunci batas wilayah Peta Tematik.',
         source: 'local_fallback'
       };
     }
@@ -3385,12 +3453,13 @@ export const mapRepository = {
   async saveCustomBaseMap<TBaseMap extends { imageUrl: string; fileName?: string; storagePath?: string }>(
     baseMap: TBaseMap,
     actorName: string,
-    actorRole?: UserRole
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
   ): Promise<RepositoryResult<{ baseMap: TBaseMap; isLocked: boolean; updatedAt: string }>> {
-    if (actorRole !== 'Super Admin') {
+    if (!canMutateMap(actorRole, actorAllowedMenus)) {
       return {
         success: false,
-        error: 'Akses ditolak: Hanya akun Super Admin yang dapat memperbarui peta dasar tematik.',
+        error: 'Akses ditolak: Hanya Super Admin atau akun dengan hak akses menu MAP yang dapat memperbarui peta dasar tematik.',
         source: 'local_fallback'
       };
     }
@@ -3510,11 +3579,14 @@ export const mapRepository = {
   /**
    * Resets custom region boundaries back to default (STRICTLY Super Admin only).
    */
-  async resetCustomRegions(actorRole?: UserRole): Promise<RepositoryResult<boolean>> {
-    if (actorRole !== 'Super Admin') {
+  async resetCustomRegions(
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
+  ): Promise<RepositoryResult<boolean>> {
+    if (!canMutateMap(actorRole, actorAllowedMenus)) {
       return {
         success: false,
-        error: 'Hanya Super Admin yang dapat mereset batas wilayah peta.',
+        error: 'Hanya Super Admin atau akun dengan hak akses menu MAP yang dapat mereset batas wilayah peta.',
         source: 'local_fallback'
       };
     }
@@ -3554,11 +3626,14 @@ export const mapRepository = {
   /**
    * Resets custom base map back to default (STRICTLY Super Admin only).
    */
-  async resetCustomBaseMap(actorRole?: UserRole): Promise<RepositoryResult<boolean>> {
-    if (actorRole !== 'Super Admin') {
+  async resetCustomBaseMap(
+    actorRole?: UserRole,
+    actorAllowedMenus?: string[]
+  ): Promise<RepositoryResult<boolean>> {
+    if (!canMutateMap(actorRole, actorAllowedMenus)) {
       return {
         success: false,
-        error: 'Hanya Super Admin yang dapat mereset peta dasar.',
+        error: 'Hanya Super Admin atau akun dengan hak akses menu MAP yang dapat mereset peta dasar.',
         source: 'local_fallback'
       };
     }

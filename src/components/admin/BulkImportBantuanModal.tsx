@@ -6,6 +6,8 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { WILAYAH_JAWA_TIMUR } from '../../data/initialData';
 import { StorageService } from '../../services/storageService';
+import { bantuanRepository } from '../../services/repositories';
+import { isSupabaseConfigured } from '../../utils/supabase';
 import {
   BantuanItem,
   BentukBantuan,
@@ -14,7 +16,8 @@ import {
   KategoriLembaga,
   StatusAsesmen,
   StatusKondisiFisik,
-  StatusTahap
+  StatusTahap,
+  UserRole
 } from '../../types';
 import {
   X,
@@ -37,7 +40,9 @@ interface BulkImportBantuanModalProps {
   onClose: () => void;
   existingBantuanList: BantuanItem[];
   actorName: string;
-  onImportComplete: (summaryMessage: string) => void;
+  actorRole?: UserRole;
+  actorAllowedMenus?: string[];
+  onImportComplete: (summaryMessage: string, hasSyncError?: boolean) => void;
 }
 
 export const VALID_STATUS_ASESMEN: StatusAsesmen[] = [
@@ -203,6 +208,8 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
   onClose,
   existingBantuanList,
   actorName,
+  actorRole,
+  actorAllowedMenus,
   onImportComplete
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -653,10 +660,48 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         duplicateMode,
         actorName
       );
-      const summary = `Impor CSV selesai: ${result.createdCount} data baru ditambahkan, ${result.updatedCount} diperbarui${
-        result.skippedCount > 0 ? `, ${result.skippedCount} duplikat dilewati` : ''
-      }.`;
-      onImportComplete(summary);
+
+      let syncedToSupabase = 0;
+      let failedSyncCount = 0;
+      let firstSyncError = '';
+
+      if (isSupabaseConfigured() && result.importedItems.length > 0) {
+        const batchSize = 5;
+        for (let i = 0; i < result.importedItems.length; i += batchSize) {
+          const batch = result.importedItems.slice(i, i + batchSize);
+          const batchResults = await Promise.all(
+            batch.map(item =>
+              bantuanRepository.save(item, actorName, actorRole, actorAllowedMenus)
+            )
+          );
+          for (const res of batchResults) {
+            if (res.success && res.source === 'supabase') {
+              syncedToSupabase++;
+            } else {
+              failedSyncCount++;
+              if (!firstSyncError && res.error) {
+                firstSyncError = res.error;
+              }
+            }
+          }
+        }
+      }
+
+      const skippedPart =
+        result.skippedCount > 0 ? `, ${result.skippedCount} duplikat dilewati` : '';
+      let summary = `Impor CSV selesai: ${result.createdCount} data baru ditambahkan, ${result.updatedCount} diperbarui${skippedPart}.`;
+
+      if (isSupabaseConfigured() && result.importedItems.length > 0) {
+        if (failedSyncCount > 0) {
+          summary += ` Sinkron Supabase: ${syncedToSupabase} berhasil, ${failedSyncCount} gagal${
+            firstSyncError ? ` (${firstSyncError})` : ''
+          }.`;
+        } else {
+          summary += ` Semua (${syncedToSupabase}) tersinkron ke Supabase.`;
+        }
+      }
+
+      onImportComplete(summary, failedSyncCount > 0);
       setParsedRows([]);
       setFileName('');
       onClose();
