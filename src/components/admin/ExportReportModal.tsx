@@ -139,6 +139,15 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
             .map((item, idx) => {
               const wilayahShort = item.kabupatenKota.replace('Kabupaten ', 'Kab. ');
               const jenisLabel = item.bentukBantuan === 'Barang' ? item.jenisBarang || 'Barang' : 'Jasa';
+              const statusAsesmenLabel = item.statusAsesmen || 'Asesmen';
+              const statusAsesmenColor =
+                statusAsesmenLabel === 'Disetujui'
+                  ? '#047857'
+                  : statusAsesmenLabel === 'Ditolak'
+                  ? '#b91c1c'
+                  : statusAsesmenLabel === 'Menunggu Tindak Lanjut'
+                  ? '#b45309'
+                  : '#1e3a8a';
               const kondisiColor =
                 item.statusKondisiFisik === 'Baik & Lengkap' ? '#047857' : '#b45309';
 
@@ -163,7 +172,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                   </td>
                   <td class="c-center c-num">${escapeHtml(item.qty)} ${escapeHtml(item.satuan)}</td>
                   <td class="c-right c-num c-bold">Rp ${item.nominalBantuan.toLocaleString('id-ID')}</td>
-                  <td class="c-center">${escapeHtml(item.statusTahap)}</td>
+                  <td class="c-center" style="color:${statusAsesmenColor};font-weight:600;">${escapeHtml(statusAsesmenLabel)}</td>
                   <td class="c-center" style="color:${kondisiColor};font-weight:600;">${escapeHtml(item.statusKondisiFisik)}</td>
                 </tr>
               `;
@@ -431,7 +440,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
           <th>Detail Bantuan</th>
           <th class="c-center">QTY</th>
           <th class="c-right">Nominal (Rp)</th>
-          <th class="c-center">Tahap Penyaluran</th>
+          <th class="c-center">Status Asesmen</th>
           <th class="c-center">Kondisi Fisik</th>
         </tr>
       </thead>
@@ -863,7 +872,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                     <th className="border border-slate-300 px-1.5 py-1.5 text-left">Detail Bantuan</th>
                     <th className="border border-slate-300 px-1 py-1.5 text-center">QTY</th>
                     <th className="border border-slate-300 px-1.5 py-1.5 text-right">Nominal (Rp)</th>
-                    <th className="border border-slate-300 px-1 py-1.5 text-center">Tahap Penyaluran</th>
+                    <th className="border border-slate-300 px-1 py-1.5 text-center">Status Asesmen</th>
                     <th className="border border-slate-300 px-1 py-1.5 text-center">Kondisi Fisik</th>
                   </tr>
                 </thead>
@@ -898,7 +907,19 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                         Rp {item.nominalBantuan.toLocaleString('id-ID')}
                       </td>
                       <td className="border border-slate-300 px-1 py-1.5 text-center font-medium break-words">
-                        {item.statusTahap}
+                        <span
+                          className={
+                            (item.statusAsesmen || 'Asesmen') === 'Disetujui'
+                              ? 'text-emerald-700'
+                              : (item.statusAsesmen || 'Asesmen') === 'Ditolak'
+                              ? 'text-red-700'
+                              : (item.statusAsesmen || 'Asesmen') === 'Menunggu Tindak Lanjut'
+                              ? 'text-amber-700'
+                              : 'text-blue-900'
+                          }
+                        >
+                          {item.statusAsesmen || 'Asesmen'}
+                        </span>
                       </td>
                       <td className="border border-slate-300 px-1 py-1.5 text-center font-medium break-words">
                         <span className={item.statusKondisiFisik === 'Baik & Lengkap' ? 'text-emerald-700' : 'text-amber-700'}>
