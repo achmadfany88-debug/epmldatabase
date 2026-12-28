@@ -20,7 +20,8 @@ import {
   triggerManualRefocus,
   applyCameraZoom,
   decodeQrFromVideoFrame,
-  decodeQrFromImageElement
+  decodeQrFromImageElement,
+  shouldMirrorCameraPreview
 } from '../../utils/qrCameraEngine';
 import { QrStickerDesignCard, getTotalBarangUnits } from '../admin/PrintQrStickerModal';
 import {
@@ -115,6 +116,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const bantuanListRef = useRef<BantuanItem[]>(bantuanList);
   const zoomLevelRef = useRef<number>(1);
   const hasHardwareZoomRef = useRef<boolean>(false);
+  const isMirrorActiveRef = useRef<boolean>(false);
 
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isDetectingCamera, setIsDetectingCamera] = useState<boolean>(false);
@@ -122,6 +124,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [isMirrorActive, setIsMirrorActive] = useState<boolean>(false);
   const [hasTorch, setHasTorch] = useState<boolean>(false);
   const [isTorchOn, setIsTorchOn] = useState<boolean>(false);
   const [hasAutoFocus, setHasAutoFocus] = useState<boolean>(false);
@@ -488,6 +491,9 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     if (caps.actualFacingMode === 'user' || caps.actualFacingMode === 'environment') {
       setFacingMode(caps.actualFacingMode);
     }
+    const mirrorNow = shouldMirrorCameraPreview(track, caps.actualFacingMode, preferFacing);
+    isMirrorActiveRef.current = mirrorNow;
+    setIsMirrorActive(mirrorNow);
 
     // Post-warmup refocus pulse (450ms) so lens locks cleanly right after stream starts
     window.setTimeout(() => {
@@ -538,7 +544,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
             digitalZoom: effectiveDigitalZoom,
             deepPass: false,
             workCanvas: canvasRef.current,
-            preferFlipped: true,
+            preferFlipped: isMirrorActiveRef.current,
             frameTick: frameTickRef.current
           });
 
@@ -652,6 +658,9 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const handleToggleFacingMode = () => {
     const nextMode = facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(nextMode);
+    const nextMirror = nextMode === 'user';
+    isMirrorActiveRef.current = nextMirror;
+    setIsMirrorActive(nextMirror);
     startCamera(undefined, nextMode);
   };
 
@@ -1158,16 +1167,19 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                     : 'border-slate-800 shadow-md'
                 }`}
               >
-                {/* 1. Live Video Stream (mirrored by default, instant live auto-scan) */}
+                {/* 1. Live Video Stream (rear camera real-world, front/webcam mirrored) */}
                 <video
                   ref={videoRef}
                   playsInline
                   autoPlay
                   muted
                   style={{
-                    transform: `scaleX(-1)${
-                      !hasHardwareZoom && zoomLevel > 1 ? ` scale(${zoomLevel})` : ''
-                    }`,
+                    transform: (() => {
+                      const parts: string[] = [];
+                      if (isMirrorActive) parts.push('scaleX(-1)');
+                      if (!hasHardwareZoom && zoomLevel > 1) parts.push(`scale(${zoomLevel})`);
+                      return parts.length > 0 ? parts.join(' ') : 'none';
+                    })(),
                     transformOrigin: 'center center'
                   }}
                   className={`w-full h-full object-cover transition-transform duration-150 ${

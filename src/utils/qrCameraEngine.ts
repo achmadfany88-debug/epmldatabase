@@ -167,6 +167,28 @@ export async function applyAutoFocusAndCameraCapabilities(
 }
 
 /**
+ * Determines whether a live camera preview should be horizontally mirrored:
+ * - Rear/environment cameras on smartphones: NEVER mirror (real-world orientation)
+ * - Front/user cameras on smartphones: mirror like a selfie mirror
+ * - Desktop/laptop webcams (when facingMode is unspecified): mirror by default
+ */
+export function shouldMirrorCameraPreview(
+  track: MediaStreamTrack | undefined,
+  actualFacingMode: string | undefined,
+  requestedFacingMode: 'environment' | 'user'
+): boolean {
+  if (actualFacingMode === 'environment') return false;
+  if (actualFacingMode === 'user') return true;
+  const label = (track?.label || '').toLowerCase();
+  if (/\b(back|rear|environment|belakang|world)\b/i.test(label)) return false;
+  if (/\b(front|user|face|facetime|selfie|depan|webcam|integrated)\b/i.test(label)) return true;
+  const isMobile =
+    typeof navigator !== 'undefined' &&
+    /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  return isMobile ? requestedFacingMode === 'user' : true;
+}
+
+/**
  * Triggers an immediate lens refocus cycle (tap-to-focus, Auto Focus button, or gentle periodic hunt).
  * Uses `single-shot` pulse (if available) and then restores `continuous` auto-focus.
  */
