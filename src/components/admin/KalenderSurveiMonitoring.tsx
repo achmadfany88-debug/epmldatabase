@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   BantuanItem,
   JadwalSurveiMonitoringItem,
@@ -24,6 +24,7 @@ import {
   ExternalLink,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   CheckCircle2,
   AlertCircle,
   Search,
@@ -118,6 +119,33 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingJadwal, setEditingJadwal] = useState<JadwalSurveiMonitoringItem | null>(null);
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<JadwalSurveiMonitoringItem | null>(null);
+  const [recipientSearch, setRecipientSearch] = useState('');
+  const [isRecipientDropdownOpen, setIsRecipientDropdownOpen] = useState(false);
+  const recipientDropdownRef = useRef<HTMLDivElement>(null);
+  const recipientInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isRecipientDropdownOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        recipientDropdownRef.current &&
+        !recipientDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsRecipientDropdownOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsRecipientDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isRecipientDropdownOpen]);
 
   const [formData, setFormData] = useState<{
     id: string;
@@ -304,6 +332,8 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
       hasilTemuan: '',
       tampilkanDiDashboardAtas: true
     });
+    setRecipientSearch('');
+    setIsRecipientDropdownOpen(false);
     setIsFormOpen(true);
   };
 
@@ -328,8 +358,24 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
       hasilTemuan: item.hasilTemuan || '',
       tampilkanDiDashboardAtas: item.tampilkanDiDashboardAtas !== false
     });
+    const matched = item.bantuanId ? bantuanList.find(b => b.id === item.bantuanId) : undefined;
+    setRecipientSearch(matched ? matched.namaPenerima : item.namaPenerima || '');
+    setIsRecipientDropdownOpen(false);
     setIsFormOpen(true);
   };
+
+  const filteredRecipientOptions = useMemo(() => {
+    const q = recipientSearch.trim().toLowerCase();
+    if (!q) return bantuanList;
+    return bantuanList.filter(
+      b =>
+        b.namaPenerima.toLowerCase().includes(q) ||
+        b.id.toLowerCase().includes(q) ||
+        (b.kabupatenKota || '').toLowerCase().includes(q) ||
+        (b.alamat || '').toLowerCase().includes(q) ||
+        (b.kategoriInisiatif || 'BI Driven').toLowerCase().includes(q)
+    );
+  }, [bantuanList, recipientSearch]);
 
   const handleSelectRecipientInForm = (bantuanId: string) => {
     const found = bantuanList.find(b => b.id === bantuanId);
@@ -348,6 +394,8 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
           prev.catatanAgenda ||
           `Pelaksanaan survei asesmen & monitoring lapangan untuk ${found.namaPenerima} (${found.detailBantuan}).`
       }));
+      setRecipientSearch(found.namaPenerima);
+      setIsRecipientDropdownOpen(false);
     } else {
       setFormData(prev => ({ ...prev, bantuanId: '' }));
     }
@@ -1015,67 +1063,176 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
             </div>
 
             <form onSubmit={handleSubmitForm} className="p-5 space-y-4 max-h-[78vh] overflow-y-auto text-xs">
-              {/* Link to existing recipient optional */}
-              <div>
+              {/* Searchable recipient selector (replaces standalone Nama Lembaga input) */}
+              <div ref={recipientDropdownRef} className="relative">
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Pilih dari Daftar Penerima Bantuan Terdaftar (Opsional)
+                  Pilih dari Daftar Penerima Bantuan Terdaftar *
                 </label>
-                <select
-                  value={formData.bantuanId}
-                  onChange={e => handleSelectRecipientInForm(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                >
-                  <option value="">-- Input Manual Calon Penerima / Pilih Penerima Terdaftar --</option>
-                  {bantuanList.map(b => (
-                    <option key={b.id} value={b.id}>
-                      [{b.id}] {b.namaPenerima} ({b.kabupatenKota}) — {b.kategoriInisiatif || 'BI Driven'}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Nama Lembaga / Penerima Bantuan *
-                  </label>
+                <div className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
                   <input
+                    ref={recipientInputRef}
                     type="text"
                     required
-                    placeholder="Contoh: Kelompok Tani Mandiri"
-                    value={formData.namaPenerima}
-                    onChange={e => setFormData({ ...formData, namaPenerima: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    autoComplete="off"
+                    placeholder="Ketik nama lembaga, ID, kabupaten/kota, atau pilih dari daftar..."
+                    value={recipientSearch}
+                    onFocus={() => setIsRecipientDropdownOpen(true)}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setRecipientSearch(val);
+                      setIsRecipientDropdownOpen(true);
+                      setFormData(prev => ({
+                        ...prev,
+                        bantuanId: '',
+                        namaPenerima: val
+                      }));
+                    }}
+                    className="w-full pl-9 pr-16 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900 dark:focus:border-blue-500"
                   />
+                  <div className="absolute right-2 flex items-center gap-1">
+                    {recipientSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecipientSearch('');
+                          setFormData(prev => ({ ...prev, bantuanId: '', namaPenerima: '' }));
+                          setIsRecipientDropdownOpen(true);
+                          recipientInputRef.current?.focus();
+                        }}
+                        title="Hapus pencarian"
+                        className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRecipientDropdownOpen(prev => !prev);
+                        if (!isRecipientDropdownOpen) {
+                          recipientInputRef.current?.focus();
+                        }
+                      }}
+                      title="Tampilkan / tutup daftar penerima"
+                      className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors"
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform duration-150 ${
+                          isRecipientDropdownOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Kabupaten / Kota *
-                  </label>
-                  <select
-                    value={formData.kabupatenKota}
-                    onChange={e => setFormData({ ...formData, kabupatenKota: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                  >
-                    <optgroup label="13 Wilayah Kerja KPw BI Prov. Jatim">
-                      {WILAYAH_KERJA_KPW_JATIM.map(w => (
-                        <option key={w} value={w}>
-                          {w}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Wilayah Jawa Timur Lainnya">
-                      {WILAYAH_JAWA_TIMUR.filter(
-                        w => !WILAYAH_KERJA_KPW_JATIM.includes(w.nama as any)
-                      ).map(w => (
-                        <option key={w.nama} value={w.nama}>
-                          {w.nama}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
+                {formData.bantuanId && (
+                  <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1 font-medium">
+                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                    <span>
+                      Terhubung dengan data terdaftar: <strong className="font-mono">{formData.bantuanId}</strong>
+                    </span>
+                  </p>
+                )}
+
+                {isRecipientDropdownOpen && (
+                  <div className="absolute left-0 right-0 mt-1.5 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+                    <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>
+                        Menampilkan <strong className="text-slate-700 dark:text-slate-200">{filteredRecipientOptions.length}</strong> dari {bantuanList.length} penerima terdaftar
+                      </span>
+                      {recipientSearch.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecipientSearch('');
+                            recipientInputRef.current?.focus();
+                          }}
+                          className="text-blue-900 dark:text-blue-400 hover:underline font-medium"
+                        >
+                          Tampilkan semua
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredRecipientOptions.length > 0 ? (
+                        filteredRecipientOptions.map(b => {
+                          const isSelected = formData.bantuanId === b.id;
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => handleSelectRecipientInForm(b.id)}
+                              className={`w-full text-left px-3 py-2.5 flex items-start justify-between gap-2 transition-colors ${
+                                isSelected
+                                  ? 'bg-blue-50 dark:bg-blue-950/60'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono text-[10px] font-bold text-blue-900 dark:text-blue-400">
+                                    {b.id}
+                                  </span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium">
+                                    {b.kategoriInisiatif || 'BI Driven'}
+                                  </span>
+                                </div>
+                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                                  {b.namaPenerima}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {b.kabupatenKota}
+                                  {b.alamat ? ` · ${b.alamat}` : ''}
+                                </div>
+                              </div>
+                              {isSelected && (
+                                <CheckCircle2 className="w-4 h-4 text-blue-900 dark:text-blue-400 shrink-0 mt-1" />
+                              )}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className="px-3 py-4 text-center text-slate-500 dark:text-slate-400">
+                          <p className="font-medium text-slate-700 dark:text-slate-300">
+                            Tidak ada data terdaftar yang cocok dengan &ldquo;{recipientSearch.trim()}&rdquo;
+                          </p>
+                          <p className="text-[11px] mt-1">
+                            Anda tetap dapat melanjutkan menyimpan nama tersebut sebagai calon penerima baru.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Kabupaten / Kota *
+                </label>
+                <select
+                  value={formData.kabupatenKota}
+                  onChange={e => setFormData({ ...formData, kabupatenKota: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                >
+                  <optgroup label="13 Wilayah Kerja KPw BI Prov. Jatim">
+                    {WILAYAH_KERJA_KPW_JATIM.map(w => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Wilayah Jawa Timur Lainnya">
+                    {WILAYAH_JAWA_TIMUR.filter(
+                      w => !WILAYAH_KERJA_KPW_JATIM.includes(w.nama as any)
+                    ).map(w => (
+                      <option key={w.nama} value={w.nama}>
+                        {w.nama}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

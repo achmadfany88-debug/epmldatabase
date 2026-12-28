@@ -52,7 +52,6 @@ import {
   AlertCircle,
   Check,
   Focus,
-  FlipHorizontal2,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
@@ -116,7 +115,6 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const bantuanListRef = useRef<BantuanItem[]>(bantuanList);
   const zoomLevelRef = useRef<number>(1);
   const hasHardwareZoomRef = useRef<boolean>(false);
-  const isHorizontalFlippedRef = useRef<boolean>(false);
 
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isDetectingCamera, setIsDetectingCamera] = useState<boolean>(false);
@@ -132,7 +130,6 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [hasHardwareZoom, setHasHardwareZoom] = useState<boolean>(false);
   const [maxZoom, setMaxZoom] = useState<number>(3);
-  const [isHorizontalFlipped, setIsHorizontalFlipped] = useState<boolean>(false);
   const [scanHintMessage, setScanHintMessage] = useState<string | null>(null);
   const [isQrDetectedFlash, setIsQrDetectedFlash] = useState<boolean>(false);
   const [detectedQrCodeText, setDetectedQrCodeText] = useState<string>('');
@@ -148,10 +145,6 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
   useEffect(() => {
     hasHardwareZoomRef.current = hasHardwareZoom;
   }, [hasHardwareZoom]);
-
-  useEffect(() => {
-    isHorizontalFlippedRef.current = isHorizontalFlipped;
-  }, [isHorizontalFlipped]);
 
   // Scan QR Workspace State
   const [qrCodeSearchInput, setQrCodeSearchInput] = useState('');
@@ -545,7 +538,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
             digitalZoom: effectiveDigitalZoom,
             deepPass: false,
             workCanvas: canvasRef.current,
-            preferFlipped: isHorizontalFlippedRef.current,
+            preferFlipped: true,
             frameTick: frameTickRef.current
           });
 
@@ -1165,14 +1158,14 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                     : 'border-slate-800 shadow-md'
                 }`}
               >
-                {/* 1. Live Video Stream (non-mirrored by default, instant live auto-scan) */}
+                {/* 1. Live Video Stream (mirrored by default, instant live auto-scan) */}
                 <video
                   ref={videoRef}
                   playsInline
                   autoPlay
                   muted
                   style={{
-                    transform: `${isHorizontalFlipped ? 'scaleX(-1)' : 'scaleX(1)'}${
+                    transform: `scaleX(-1)${
                       !hasHardwareZoom && zoomLevel > 1 ? ` scale(${zoomLevel})` : ''
                     }`,
                     transformOrigin: 'center center'
@@ -1236,22 +1229,6 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
                       >
                         <Focus className={`w-3.5 h-3.5 ${isFocusing ? 'animate-spin' : 'text-amber-300'}`} />
                         <span className="hidden sm:inline">Fokus</span>
-                      </button>
-                    )}
-
-                    {isCameraActive && (
-                      <button
-                        type="button"
-                        onClick={() => setIsHorizontalFlipped(prev => !prev)}
-                        className={`px-2 py-1 rounded-lg backdrop-blur-md border text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
-                          isHorizontalFlipped
-                            ? 'bg-blue-500 text-white border-blue-400'
-                            : 'bg-slate-900/80 text-white border-white/10 hover:bg-slate-800'
-                        }`}
-                        title="Balik Orientasi Horizontal (gunakan jika kamera laptop menampilkan gambar terbalik/mirror)"
-                      >
-                        <FlipHorizontal2 className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Balik</span>
                       </button>
                     )}
 
