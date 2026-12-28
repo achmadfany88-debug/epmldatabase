@@ -8,18 +8,22 @@ import { StorageService } from '../../services/storageService';
 import { AuthService } from '../../services/authService';
 import { isSupabaseConfigured } from '../../utils/supabase';
 import { UserAccount } from '../../types';
-import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, Loader2 } from 'lucide-react';
+import { ShieldCheck, Lock, User, KeyRound, AlertCircle, X, Loader2, Clock } from 'lucide-react';
 
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (user: UserAccount) => void;
+  sessionExpiredMessage?: string;
+  onClearSessionExpiredMessage?: () => void;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
   isOpen,
   onClose,
-  onLoginSuccess
+  onLoginSuccess,
+  sessionExpiredMessage,
+  onClearSessionExpiredMessage
 }) => {
   const [step, setStep] = useState<'CREDENTIALS' | '2FA'>('CREDENTIALS');
   const [username, setUsername] = useState('');
@@ -43,6 +47,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     try {
       const authRes = await AuthService.signIn(username, password);
       if (authRes.success && authRes.user) {
+        onClearSessionExpiredMessage?.();
+        resetState();
         onLoginSuccess(authRes.user);
         onClose();
         return;
@@ -70,6 +76,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     if (!pendingUser) return;
     const res = StorageService.verify2FA(pendingUser, otpCode);
     if (res.success && res.user) {
+      onClearSessionExpiredMessage?.();
+      resetState();
       onLoginSuccess(res.user);
       onClose();
     } else {
@@ -91,6 +99,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         {/* Close Button */}
         <button
           onClick={() => {
+            onClearSessionExpiredMessage?.();
             resetState();
             onClose();
           }}
@@ -113,6 +122,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Session Expired Notification */}
+        {sessionExpiredMessage && !errorMsg && (
+          <div
+            role="alert"
+            className="mb-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
+            <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <p className="leading-snug font-semibold">{sessionExpiredMessage}</p>
+          </div>
+        )}
 
         {/* Error notification */}
         {errorMsg && (

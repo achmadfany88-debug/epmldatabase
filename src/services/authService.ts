@@ -79,6 +79,9 @@ export class AuthService {
       if (sessionErr || !sessionData.session?.user) {
         return StorageService.getSessionUser();
       }
+      if (StorageService.isSessionIdleExpired()) {
+        return null;
+      }
 
       const authUser = sessionData.session.user;
       const { data: profile, error: profileErr } = await supabase
@@ -275,6 +278,7 @@ export class AuthService {
             .update({ last_login: new Date().toISOString() })
             .eq('id', data.user.id);
 
+          StorageService.touchSessionActivity();
           return { success: true, user: profileUser };
         }
 

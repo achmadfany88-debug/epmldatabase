@@ -51,6 +51,11 @@ const ALL_ADMIN_MENUS: AdminMenuTab[] = [
 
 const unitQrMemoryCache = new Map<string, string>();
 
+export const SESSION_IDLE_TIMEOUT_MS = 3 * 60 * 60 * 1000; // 3 jam
+export const SESSION_ACTIVITY_STORAGE_KEY = 'bi_epml_last_activity_at_v1';
+export const SESSION_EXPIRED_MESSAGE =
+  'Waktu akses sesi Anda telah berakhir dan harap login ulang.';
+
 const STORAGE_KEYS = {
   BANTUAN: 'bi_epml_bantuan_list_v1',
   USERS: 'bi_epml_users_v1',
@@ -61,6 +66,7 @@ const STORAGE_KEYS = {
   JADWAL_KALENDER: 'bi_epml_jadwal_kalender_v1',
   ANNUAL_PAGU: 'bi_epml_annual_pagu_v1',
   SESSION: 'bi_epml_auth_session_token_v1',
+  LAST_ACTIVITY: SESSION_ACTIVITY_STORAGE_KEY,
   ANOMALIES: 'bi_epml_anomalies_cache_v1',
   DARK_MODE: 'bi_epml_theme_mode_v1'
 };
@@ -1702,10 +1708,59 @@ export class StorageService {
 
   // --- SESSION AUTHENTICATION & PRIVACY ---
 
+  static getSessionLastActivity(): number | null {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.LAST_ACTIVITY);
+      if (!raw) return null;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed <= 0) return null;
+      // Guard against corrupted far-future clock values
+      if (parsed > Date.now() + 60_000) return Date.now();
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  static touchSessionActivity(timestamp: number = Date.now()): void {
+    try {
+      localStorage.setItem(STORAGE_KEYS.LAST_ACTIVITY, String(timestamp));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  static clearSessionActivity(): void {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.LAST_ACTIVITY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  static isSessionIdleExpired(now: number = Date.now()): boolean {
+    const lastActivity = this.getSessionLastActivity();
+    if (lastActivity === null) return false;
+    return now - lastActivity >= SESSION_IDLE_TIMEOUT_MS;
+  }
+
+  static hasStoredLocalSessionToken(): boolean {
+    try {
+      return Boolean(sessionStorage.getItem(STORAGE_KEYS.SESSION));
+    } catch {
+      return false;
+    }
+  }
+
   static getSessionUser(): UserAccount | null {
     try {
       const token = sessionStorage.getItem(STORAGE_KEYS.SESSION);
       if (!token) return null;
+      if (this.isSessionIdleExpired()) {
+        sessionStorage.removeItem(STORAGE_KEYS.SESSION);
+        this.clearSessionActivity();
+        return null;
+      }
       // Decrypt base64 session token
       const decoded = atob(token);
       const parsed = JSON.parse(decoded);
@@ -1829,6 +1884,7 @@ export class StorageService {
     // Encrypted simulation via Base64 token
     const token = btoa(JSON.stringify(sessionTokenPayload));
     sessionStorage.setItem(STORAGE_KEYS.SESSION, token);
+    this.touchSessionActivity();
 
     // Update last login
     user.lastLogin = new Date().toLocaleString('id-ID') + ' WIB';
@@ -1859,6 +1915,7 @@ export class StorageService {
       });
     }
     sessionStorage.removeItem(STORAGE_KEYS.SESSION);
+    this.clearSessionActivity();
   }
 
   // --- BACKUP & RESTORE / GOOGLE DRIVE ---

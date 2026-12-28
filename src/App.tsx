@@ -4,7 +4,12 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { StorageService } from './services/storageService';
+import {
+  StorageService,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_ACTIVITY_STORAGE_KEY,
+  SESSION_EXPIRED_MESSAGE
+} from './services/storageService';
 import { AuthService } from './services/authService';
 import { SupabaseService } from './services/supabaseService';
 import { isSupabaseConfigured } from './utils/supabase';
@@ -53,6 +58,11 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('bi_epml_theme_mode_v1') === 'dark';
   });
+
+  // Detect if a local session token existed on load but already exceeded the 3-hour idle limit
+  const hadExpiredLocalSessionRef = useRef<boolean>(
+    StorageService.hasStoredLocalSessionToken() && StorageService.isSessionIdleExpired()
+  );
 
   // Current session user
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
@@ -129,11 +139,18 @@ export default function App() {
   } | null>(null);
   const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
 
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string>('');
   const lastSyncAtRef = useRef<number>(0);
   const realtimeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isHydratingRef = useRef<boolean>(false);
   const pendingRehydrateRef = useRef<boolean>(false);
   const warnedLocalOnlySessionRef = useRef<boolean>(false);
+  const isExpiringSessionRef = useRef<boolean>(false);
+  const currentUserRef = useRef<UserAccount | null>(currentUser);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   // Sync theme to HTML document element
   useEffect(() => {
@@ -146,12 +163,15 @@ export default function App() {
     }
   }, [darkMode]);
 
-  const showPushToast = (message: string, variant: 'info' | 'error' = 'info') => {
-    setToastNotification({ message, variant });
-    setTimeout(() => {
-      setToastNotification(prev => (prev?.message === message ? null : prev));
-    }, 5000);
-  };
+  const showPushToast = useCallback(
+    (message: string, variant: 'info' | 'error' = 'info', durationMs = 5000) => {
+      setToastNotification({ message, variant });
+      setTimeout(() => {
+        setToastNotification(prev => (prev?.message === message ? null : prev));
+      }, durationMs);
+    },
+    []
+  );
 
   // Authoritative, RLS-compliant hydration from Supabase that also updates local cache
   // so every browser/device (Chrome, Edge, laptop lain) always sees 100% identical balanced data.
@@ -312,6 +332,150 @@ export default function App() {
   }, []);
 
   // Initial load & Supabase Auth session subscription (no localStorage race condition)
+  // Force logout when user has been idle / not standby for >= 3 hours
+  const expireIdleSession = useCallback(
+    async (expiredUser?: UserAccount | null) => {
+      if (isExpiringSessionRef.current) return;
+      isExpiringSessionRef.current = true;
+      try {
+        const actor = expiredUser ?? currentUserRef.current;
+        if (actor) {
+          StorageService.logAudit({
+            username: actor.username,
+            role: actor.role,
+            aksi: 'SESSION_EXPIRED',
+            target: 'Sesi Pengguna',
+            detail:
+              'Sesi berakhir otomatis karena pengguna tidak aktif selama 3 jam.',
+            status: 'WARNING'
+          });
+        }
+        await AuthService.signOut();
+        warnedLocalOnlySessionRef.current = false;
+        setCurrentUser(null);
+        setCurrentView('home');
+        setSessionExpiredNotice(SESSION_EXPIRED_MESSAGE);
+        setIsLoginModalOpen(true);
+        showPushToast(SESSION_EXPIRED_MESSAGE, 'error', 8000);
+        if (isSupabaseConfigured()) {
+          void hydrateFromSupabase(false);
+        }
+      } finally {
+        isExpiringSessionRef.current = false;
+      }
+    },
+    [hydrateFromSupabase, showPushToast]
+  );
+
+  // Monitor user activity & enforce 3-hour standby (idle) session timeout across tabs & sleep/wake
+  useEffect(() => {
+    if (!currentUser) return;
+
+    if (StorageService.getSessionLastActivity() === null) {
+      StorageService.touchSessionActivity();
+    }
+
+    let lastWriteAt = StorageService.getSessionLastActivity() ?? Date.now();
+    let expiryTimerId: ReturnType<typeof setTimeout> | null = null;
+
+    const clearExpiryTimer = () => {
+      if (expiryTimerId) {
+        clearTimeout(expiryTimerId);
+        expiryTimerId = null;
+      }
+    };
+
+    const scheduleExpiryTimer = () => {
+      clearExpiryTimer();
+      const lastActivity = StorageService.getSessionLastActivity() ?? Date.now();
+      const remaining = Math.max(0, SESSION_IDLE_TIMEOUT_MS - (Date.now() - lastActivity));
+      if (remaining === 0) {
+        void expireIdleSession(currentUserRef.current);
+        return;
+      }
+      expiryTimerId = setTimeout(() => {
+        if (StorageService.isSessionIdleExpired()) {
+          void expireIdleSession(currentUserRef.current);
+        } else {
+          scheduleExpiryTimer();
+        }
+      }, remaining + 250);
+    };
+
+    const handleUserActivity = () => {
+      if (StorageService.isSessionIdleExpired()) {
+        void expireIdleSession(currentUserRef.current);
+        return;
+      }
+      const now = Date.now();
+      // Throttle localStorage writes to once every 15 seconds for performance
+      if (now - lastWriteAt >= 15_000) {
+        lastWriteAt = now;
+        StorageService.touchSessionActivity(now);
+        scheduleExpiryTimer();
+      }
+    };
+
+    const handleResumeCheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (StorageService.isSessionIdleExpired()) {
+        void expireIdleSession(currentUserRef.current);
+      } else {
+        scheduleExpiryTimer();
+      }
+    };
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (e.key === SESSION_ACTIVITY_STORAGE_KEY) {
+        if (!e.newValue) {
+          // Cleared by another tab
+          return;
+        }
+        const remoteTs = Number(e.newValue);
+        if (Number.isFinite(remoteTs) && remoteTs > lastWriteAt) {
+          lastWriteAt = remoteTs;
+          scheduleExpiryTimer();
+        }
+      }
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+      'pointerdown'
+    ];
+
+    activityEvents.forEach(eventName => {
+      window.addEventListener(eventName, handleUserActivity, { passive: true });
+    });
+    window.addEventListener('focus', handleResumeCheck);
+    window.addEventListener('storage', handleStorageSync);
+    document.addEventListener('visibilitychange', handleResumeCheck);
+
+    const intervalId = setInterval(() => {
+      if (StorageService.isSessionIdleExpired()) {
+        void expireIdleSession(currentUserRef.current);
+      }
+    }, 30_000);
+
+    scheduleExpiryTimer();
+
+    return () => {
+      clearExpiryTimer();
+      clearInterval(intervalId);
+      activityEvents.forEach(eventName => {
+        window.removeEventListener(eventName, handleUserActivity);
+      });
+      window.removeEventListener('focus', handleResumeCheck);
+      window.removeEventListener('storage', handleStorageSync);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+    };
+  }, [currentUser?.id, expireIdleSession]);
+
   useEffect(() => {
     StorageService.hydratePersistedHeroVideo().then(hydratedConfig => {
       if (hydratedConfig) {
@@ -323,17 +487,35 @@ export default function App() {
       StorageService.ensureAllQrCodesGenerated().then(hydratedList => {
         setBantuanList(hydratedList);
       });
+      if (hadExpiredLocalSessionRef.current) {
+        hadExpiredLocalSessionRef.current = false;
+        void expireIdleSession(null);
+      }
       return;
     }
 
-    void AuthService.getCurrentUser().then(activeUser => {
+    void (async () => {
+      const hasLiveSupaSession = await AuthService.hasActiveSupabaseSession();
+      if (
+        (hasLiveSupaSession && StorageService.isSessionIdleExpired()) ||
+        hadExpiredLocalSessionRef.current
+      ) {
+        hadExpiredLocalSessionRef.current = false;
+        await expireIdleSession(null);
+        return;
+      }
+
+      const activeUser = await AuthService.getCurrentUser();
       if (activeUser) {
+        if (StorageService.getSessionLastActivity() === null) {
+          StorageService.touchSessionActivity();
+        }
         setCurrentUser(activeUser);
         void hydrateFromSupabase(true);
       } else {
         void hydrateFromSupabase(false);
       }
-    });
+    })();
 
     const unsubscribeAuth = AuthService.onAuthStateChange((event, profileUser) => {
       if (event === 'SIGNED_OUT') {
@@ -341,6 +523,9 @@ export default function App() {
         if (!localFallback) {
           setCurrentUser(null);
         }
+        return;
+      }
+      if (StorageService.isSessionIdleExpired()) {
         return;
       }
       if (profileUser) {
@@ -354,7 +539,7 @@ export default function App() {
     return () => {
       unsubscribeAuth();
     };
-  }, [hydrateFromSupabase]);
+  }, [hydrateFromSupabase, expireIdleSession]);
 
   // Live Multi-Tab & Multi-Device Sync: Supabase Realtime + Cross-Tab Storage Event + Focus / Visibility auto-refresh
   useEffect(() => {
@@ -519,6 +704,8 @@ export default function App() {
   // Login handler
   const handleLoginSuccess = (user: UserAccount) => {
     warnedLocalOnlySessionRef.current = false;
+    setSessionExpiredNotice('');
+    StorageService.touchSessionActivity();
     setCurrentUser(user);
     setCurrentView('admin');
     if (isSupabaseConfigured()) {
@@ -531,6 +718,7 @@ export default function App() {
 
   // Logout handler
   const handleLogout = async () => {
+    setSessionExpiredNotice('');
     await AuthService.signOut();
     warnedLocalOnlySessionRef.current = false;
     setCurrentUser(null);
@@ -975,8 +1163,13 @@ export default function App() {
       {/* MODAL 1: LOGIN ADMINISTRATOR & 2FA */}
       <LoginModal
         isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
+        onClose={() => {
+          setIsLoginModalOpen(false);
+          setSessionExpiredNotice('');
+        }}
         onLoginSuccess={handleLoginSuccess}
+        sessionExpiredMessage={sessionExpiredNotice}
+        onClearSessionExpiredMessage={() => setSessionExpiredNotice('')}
       />
 
       {/* MODAL 2: INPUT / EDIT BANTUAN */}
