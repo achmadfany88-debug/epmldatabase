@@ -116,7 +116,17 @@ export class StorageService {
     };
 
     if (payload.bantuan !== undefined) {
-      safeWrite(STORAGE_KEYS.BANTUAN, payload.bantuan);
+      const existingById = new Map(
+        this.getBantuanList().map(existing => [existing.id.toUpperCase(), existing])
+      );
+      const mergedBantuan = payload.bantuan.map(remote => {
+        const localPrev = existingById.get(remote.id.toUpperCase());
+        if (!remote.qrCodeDataUrl && localPrev?.qrCodeDataUrl) {
+          return { ...remote, qrCodeDataUrl: localPrev.qrCodeDataUrl };
+        }
+        return remote;
+      });
+      safeWrite(STORAGE_KEYS.BANTUAN, this.sortBantuanByInputOrder(mergedBantuan));
     }
     if (payload.vendors !== undefined) {
       safeWrite(STORAGE_KEYS.VENDORS, payload.vendors);
@@ -163,6 +173,17 @@ export class StorageService {
 
   // --- BANTUAN DATA ---
 
+  static sortBantuanByInputOrder(items: BantuanItem[]): BantuanItem[] {
+    return [...items].sort((a, b) => {
+      const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+      const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+      const validA = Number.isFinite(ta) ? ta : 0;
+      const validB = Number.isFinite(tb) ? tb : 0;
+      if (validA !== validB) return validA - validB;
+      return (a.id || '').localeCompare(b.id || '', 'id', { numeric: true });
+    });
+  }
+
   static getBantuanList(): BantuanItem[] {
     this.initDatabase();
     try {
@@ -179,12 +200,13 @@ export class StorageService {
         }
         return item;
       });
+      const ordered = this.sortBantuanByInputOrder(hydrated);
       if (needsSave) {
-        localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(hydrated));
+        localStorage.setItem(STORAGE_KEYS.BANTUAN, JSON.stringify(ordered));
       }
-      return hydrated;
+      return ordered;
     } catch {
-      return INITIAL_BANTUAN;
+      return this.sortBantuanByInputOrder(INITIAL_BANTUAN);
     }
   }
 
@@ -320,15 +342,32 @@ export class StorageService {
       }
     }
 
-    // Hydrate sequential unit QR codes and rincianUnit (1..qty) per item
+    // Collect already-assigned permanent QR unit codes so updates never overwrite or collide with existing stickers
+    const usedQrCodes = new Set<string>();
+    for (const ri of baseItems) {
+      for (const eu of ri.rincianUnit || []) {
+        if (eu.kodeQrUnit) usedQrCodes.add(eu.kodeQrUnit.trim().toUpperCase());
+      }
+    }
+
+    // Hydrate sequential unit QR codes and rincianUnit (1..qty) per item without altering existing permanent codes
     let runningGlobalUnit = 1;
     const totalItems = baseItems.length;
 
+    const getNextAvailableUnit = (): { gIdx: number; unitQr: string } => {
+      let candidate = runningGlobalUnit;
+      let candidateQr = `${b.id}-U${String(candidate).padStart(2, '0')}`.toUpperCase();
+      while (usedQrCodes.has(candidateQr)) {
+        candidate += 1;
+        candidateQr = `${b.id}-U${String(candidate).padStart(2, '0')}`.toUpperCase();
+      }
+      runningGlobalUnit = candidate + 1;
+      usedQrCodes.add(candidateQr);
+      return { gIdx: candidate, unitQr: candidateQr };
+    };
+
     return baseItems.map((ri, idx) => {
       const unitCount = Math.max(1, Math.min(100, Number(ri.qty) || 1));
-      const startGlobalUnit = runningGlobalUnit;
-      const endGlobalUnit = runningGlobalUnit + unitCount - 1;
-      runningGlobalUnit += unitCount;
 
       const normalizedParentKondisi: StatusKondisiFisik =
         ri.kondisi === 'Baik'
@@ -339,11 +378,27 @@ export class StorageService {
 
       const hydratedUnits: KondisiUnitSatuan[] = [];
       for (let u = 1; u <= unitCount; u++) {
-        const gIdx = startGlobalUnit + u - 1;
-        const unitQr = `${b.id}-U${String(gIdx).padStart(2, '0')}`;
+        const defaultSlotQr = `${b.id}-U${String(runningGlobalUnit).padStart(2, '0')}`.toUpperCase();
         const existingUnit = ri.rincianUnit?.find(
-          eu => eu.unitNumber === u || eu.kodeQrUnit === unitQr
+          eu => eu.unitNumber === u || (eu.kodeQrUnit && eu.kodeQrUnit.trim().toUpperCase() === defaultSlotQr)
         );
+        let gIdx: number;
+        let unitQr: string;
+        if (existingUnit?.kodeQrUnit) {
+          unitQr = existingUnit.kodeQrUnit.trim().toUpperCase();
+          gIdx =
+            existingUnit.globalUnitIndex && existingUnit.globalUnitIndex > 0
+              ? existingUnit.globalUnitIndex
+              : runningGlobalUnit;
+          if (gIdx >= runningGlobalUnit) {
+            runningGlobalUnit = gIdx + 1;
+          }
+          usedQrCodes.add(unitQr);
+        } else {
+          const allocated = getNextAvailableUnit();
+          gIdx = allocated.gIdx;
+          unitQr = allocated.unitQr;
+        }
         hydratedUnits.push({
           unitId: existingUnit?.unitId || `${b.id}-ITM-${idx + 1}-U${u}`,
           unitNumber: u,
@@ -360,13 +415,15 @@ export class StorageService {
         });
       }
 
-      const firstQr = `${b.id}-U${String(startGlobalUnit).padStart(2, '0')}`;
-      const lastQr = `U${String(endGlobalUnit).padStart(2, '0')}`;
+      const firstQr = hydratedUnits[0]?.kodeQrUnit || `${b.id}-U01`.toUpperCase();
+      const lastQrFull = hydratedUnits[hydratedUnits.length - 1]?.kodeQrUnit || firstQr;
+      const lastSuffixMatch = lastQrFull.match(/(U\d+)$/i);
+      const lastQr = lastSuffixMatch ? lastSuffixMatch[1].toUpperCase() : lastQrFull;
       const kodeQrRange = unitCount > 1 ? `${firstQr} – ${lastQr}` : firstQr;
 
       return {
         ...ri,
-        itemId: `${b.id}-ITM-${String(idx + 1).padStart(2, '0')}`,
+        itemId: (ri as Partial<KondisiItemBarang>).itemId || `${b.id}-ITM-${String(idx + 1).padStart(2, '0')}`,
         kodeQrUnit: firstQr,
         kodeQrRange,
         unitIndex: idx + 1,
@@ -630,7 +687,7 @@ export class StorageService {
     copyIndex = 1,
     totalCopies = 1
   ): Promise<string> {
-    const cacheKey = `v3-compact::${item.id}::${copyIndex}::${totalCopies}`;
+    const cacheKey = `v3-compact::${item.id.trim().toUpperCase()}::${copyIndex}`;
     const cached = unitQrMemoryCache.get(cacheKey);
     if (cached) return cached;
 
@@ -685,10 +742,15 @@ export class StorageService {
     const index = list.findIndex(b => b.id === item.id);
     const now = new Date().toISOString();
 
-    // Always generate / refresh QR code with compact text payload (ID, penerima, tahun, item)
-    const generatedQr = await this.generateQrCodeDataUrl(item);
-    if (generatedQr) {
-      item.qrCodeDataUrl = generatedQr;
+    // QR code is generated ONCE on initial creation and preserved permanently across all updates
+    const existingQr = (index >= 0 ? list[index].qrCodeDataUrl : undefined) || item.qrCodeDataUrl;
+    if (existingQr) {
+      item.qrCodeDataUrl = existingQr;
+    } else {
+      const generatedQr = await this.generateQrCodeDataUrl(item);
+      if (generatedQr) {
+        item.qrCodeDataUrl = generatedQr;
+      }
     }
 
     if (index >= 0) {
@@ -702,6 +764,7 @@ export class StorageService {
         keterangan: `Pembaruan data bantuan oleh ${actorName}. Tahap: ${item.statusTahap}, Kondisi: ${item.statusKondisiFisik}`
       };
       item.riwayatAktivitas = [activityEntry, ...(oldItem.riwayatAktivitas || [])];
+      item.createdAt = oldItem.createdAt || item.createdAt || now;
       item.updatedAt = now;
       list[index] = item;
 
@@ -725,7 +788,7 @@ export class StorageService {
       item.riwayatAktivitas = [activityEntry];
       item.createdAt = now;
       item.updatedAt = now;
-      list.unshift(item);
+      list.push(item);
 
       this.logAudit({
         username: actorName,
@@ -755,6 +818,7 @@ export class StorageService {
     const list = this.getBantuanList();
     const importedItems: BantuanItem[] = [];
     const now = new Date().toISOString();
+    const baseTimeMs = Date.now();
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -768,9 +832,16 @@ export class StorageService {
         continue;
       }
 
-      const generatedQr = await this.generateQrCodeDataUrl(item);
-      if (generatedQr) {
-        item.qrCodeDataUrl = generatedQr;
+      // Preserve permanent QR code on upsert; only generate once for new records or missing QR
+      const existingQr =
+        (existingIndex >= 0 ? list[existingIndex].qrCodeDataUrl : undefined) || item.qrCodeDataUrl;
+      if (existingQr) {
+        item.qrCodeDataUrl = existingQr;
+      } else {
+        const generatedQr = await this.generateQrCodeDataUrl(item);
+        if (generatedQr) {
+          item.qrCodeDataUrl = generatedQr;
+        }
       }
 
       if (existingIndex >= 0) {
@@ -798,9 +869,9 @@ export class StorageService {
           keterangan: `Entri bantuan ditambahkan melalui Impor CSV Massal oleh ${actorName}.`
         };
         item.riwayatAktivitas = [activityEntry];
-        item.createdAt = now;
+        item.createdAt = new Date(baseTimeMs + createdCount).toISOString();
         item.updatedAt = now;
-        list.unshift(item);
+        list.push(item);
         importedItems.push(item);
         createdCount++;
       }

@@ -284,8 +284,8 @@ export const bantuanRepository = {
           .select(BANTUAN_SELECT_COLUMNS, { count: 'exact' })
           .eq('is_deleted', false)
           .is('deleted_at', null)
-          .order('tahun', { ascending: false })
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true });
 
         if (params?.tahun) query = query.eq('tahun', params.tahun);
         if (params?.kabupatenKota) query = query.eq('kabupaten_kota', params.kabupatenKota);
@@ -572,8 +572,8 @@ export const bantuanRepository = {
           const { data: viewData, error: viewErr } = await supabase
             .from('v_public_bantuan')
             .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
-            .order('tahun', { ascending: false })
-            .order('created_at', { ascending: false })
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
             .range(offset, Math.min(offset + chunkSize - 1, safeLimit - 1));
 
           if (viewErr) {
@@ -618,8 +618,8 @@ export const bantuanRepository = {
           .select(BANTUAN_PUBLIC_SELECT_COLUMNS)
           .eq('is_deleted', false)
           .is('deleted_at', null)
-          .order('tahun', { ascending: false })
-          .order('created_at', { ascending: false })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
           .limit(safeLimit);
 
         if (!directErr && Array.isArray(directData) && (!viewFailureMsg || directData.length > 0)) {

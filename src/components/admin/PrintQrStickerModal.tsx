@@ -1006,7 +1006,7 @@ export const PrintQrStickerModal: React.FC<PrintQrStickerModalProps> = ({
     ctx.strokeRect(qrBoxX, qrBoxY, qrBoxW, qrBoxH);
 
     const qrSrc =
-      (await StorageService.generateQrCodeDataUrl(item)) || item.qrCodeDataUrl;
+      item.qrCodeDataUrl || (await StorageService.generateQrCodeDataUrl(item));
     if (qrSrc) {
       await new Promise<void>(resolve => {
         const img = new Image();

@@ -46,6 +46,7 @@ import {
   CheckCircle, 
   Image as ImageIcon,
   Building2,
+  Lock,
   Tag,
   Check,
   CheckSquare,
@@ -1124,7 +1125,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     }
 
     const payload: BantuanItem = {
-      id: formData.id!,
+      id: initialItem ? initialItem.id : (formData.id || '').trim(),
       namaPenerima: formData.namaPenerima!,
       picAsesmen: formData.picAsesmen || actorName,
       kategoriInisiatif: (formData.kategoriInisiatif as KategoriSumberBantuan) || 'BI Driven',
@@ -1179,6 +1180,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       driveUploadedPhotoMap: initialItem?.driveUploadedPhotoMap || formData.driveUploadedPhotoMap || {},
       driveLastSyncedAt: initialItem?.driveLastSyncedAt || formData.driveLastSyncedAt,
       kondisiPerItem: initialItem?.kondisiPerItem,
+      qrCodeDataUrl: initialItem?.qrCodeDataUrl || formData.qrCodeDataUrl,
       riwayatAktivitas: initialItem?.riwayatAktivitas || [],
       createdAt: initialItem?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString()
@@ -1207,9 +1209,12 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           console.warn('Google Drive sync skipped or deferred:', driveErr);
         }
 
-        const qrDataUrl = await StorageService.generateQrCodeDataUrl(payload);
-        if (qrDataUrl) {
-          payload.qrCodeDataUrl = qrDataUrl;
+        // Generate QR code ONLY ONCE when creating a brand-new record (never regenerate on update)
+        if (!payload.qrCodeDataUrl) {
+          const qrDataUrl = await StorageService.generateQrCodeDataUrl(payload);
+          if (qrDataUrl) {
+            payload.qrCodeDataUrl = qrDataUrl;
+          }
         }
         onSave(payload);
         onClose();
@@ -1276,16 +1281,41 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             </h4>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Nomor / ID Bantuan *
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
+                  <span>Nomor / ID Bantuan *</span>
+                  {initialItem && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-900 dark:text-blue-300">
+                      <Lock className="w-3 h-3" />
+                      <span>QR Permanen</span>
+                    </span>
+                  )}
                 </label>
                 <input
                   type="text"
                   required
-                  value={formData.id}
-                  onChange={e => setFormData({ ...formData, id: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono"
+                  readOnly={Boolean(initialItem)}
+                  disabled={Boolean(initialItem)}
+                  value={initialItem ? initialItem.id : formData.id}
+                  onChange={e => {
+                    if (initialItem) return;
+                    setFormData({ ...formData, id: e.target.value });
+                  }}
+                  title={
+                    initialItem
+                      ? 'ID dikunci agar kode QR permanen dan tidak berubah saat data diperbarui'
+                      : 'Nomor / ID Bantuan unik'
+                  }
+                  className={`w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 font-mono ${
+                    initialItem
+                      ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 cursor-not-allowed'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                  }`}
                 />
+                {initialItem && (
+                  <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                    ID &amp; QR Code terkunci permanen — tidak perlu generate ulang saat memperbarui data.
+                  </p>
+                )}
               </div>
 
               <div>

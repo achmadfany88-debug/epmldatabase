@@ -58,11 +58,15 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
   useEffect(() => {
     let active = true;
     if (bantuan) {
-      StorageService.generateQrCodeDataUrl(bantuan).then(url => {
-        if (active && url) {
-          setLiveQrUrl(url);
-        }
-      });
+      if (bantuan.qrCodeDataUrl) {
+        setLiveQrUrl(bantuan.qrCodeDataUrl);
+      } else {
+        StorageService.generateQrCodeDataUrl(bantuan).then(url => {
+          if (active && url) {
+            setLiveQrUrl(url);
+          }
+        });
+      }
     } else {
       setLiveQrUrl('');
     }
