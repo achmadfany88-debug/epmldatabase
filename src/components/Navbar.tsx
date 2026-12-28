@@ -35,7 +35,7 @@ interface NavbarProps {
   onNavigateToTracking: () => void;
   onNavigateToScanQr: () => void;
   onNavigateToKalender?: () => void;
-  currentView: 'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin';
+  currentView: 'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'install_app';
 }
 
 export const Navbar: React.FC<NavbarProps> = ({

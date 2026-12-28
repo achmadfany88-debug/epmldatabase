@@ -44,6 +44,9 @@ import { AdminDashboard } from './components/admin/AdminDashboard';
 import { PencatatanFullPage } from './components/admin/PencatatanFullPage';
 import { VisualInfografisEpmlPage } from './components/admin/VisualInfografisEpmlPage';
 import { KalenderSurveiMonitoring } from './components/admin/KalenderSurveiMonitoring';
+import { InstallAppPage } from './components/InstallAppPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import { LoginModal } from './components/admin/LoginModal';
 import { BantuanFormModal } from './components/admin/BantuanFormModal';
 import { DetailBantuanModal } from './components/admin/DetailBantuanModal';
@@ -68,11 +71,14 @@ export default function App() {
     return StorageService.getSessionUser();
   });
 
-  // Current View: 'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis'
-  const [currentView, setCurrentView] = useState<'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis'>(() => {
+  // Current View: 'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis' | 'install_app'
+  const [currentView, setCurrentView] = useState<'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis' | 'install_app'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const page = params.get('page');
+      if (page === 'install-app') {
+        return 'install_app';
+      }
       if (page === 'kalender-monitoring') {
         return 'kalender_monitoring';
       }
@@ -85,6 +91,10 @@ export default function App() {
     }
     return 'home';
   });
+
+  // Bind global PWA install prompt listener immediately so beforeinstallprompt is captured early
+  usePWAInstall();
+  const previousViewRef = useRef<'home' | 'tracking' | 'scan_qr' | 'kalender_monitoring' | 'admin' | 'pencatatan_full' | 'visual_infografis'>('home');
 
   // Database states
   const [bantuanList, setBantuanList] = useState<BantuanItem[]>(() => {
@@ -865,8 +875,8 @@ export default function App() {
         />
       )}
 
-      {/* Top Navbar: hidden in Portal Admin ('admin'), Full Page Pencatatan ('pencatatan_full'), and Visual Infografis EPML ('visual_infografis') */}
-      {currentView !== 'admin' && currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && (
+      {/* Top Navbar: hidden in Portal Admin ('admin'), Full Page Pencatatan ('pencatatan_full'), Visual Infografis EPML ('visual_infografis'), and Install App ('install_app') */}
+      {currentView !== 'admin' && currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && currentView !== 'install_app' && (
         <Navbar
           currentUser={currentUser}
           onOpenLogin={() => setIsLoginModalOpen(true)}
@@ -1124,6 +1134,27 @@ export default function App() {
             onSelectBantuan={item => setSelectedDetailBantuan(item)}
             onOpenQrScanner={() => setIsQrScannerOpen(true)}
           />
+        ) : currentView === 'install_app' ? (
+          <InstallAppPage
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+            onBack={() => {
+              const target = previousViewRef.current;
+              if (target === 'admin' && !currentUser) {
+                setCurrentView('home');
+              } else {
+                setCurrentView(target);
+              }
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                if (url.searchParams.get('page') === 'install-app') {
+                  url.searchParams.delete('page');
+                  window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+                }
+              }
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
         ) : (
           <LandingPage
             bantuanList={bantuanList}
@@ -1145,13 +1176,18 @@ export default function App() {
         )}
       </div>
 
-      {/* Institutional Footer (hidden in dedicated Full Page Pencatatan and Visual Infografis EPML) */}
-      {currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && (
+      {/* Institutional Footer (hidden in dedicated Full Page Pencatatan, Visual Infografis EPML, and Install App) */}
+      {currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && currentView !== 'install_app' && (
         <Footer
           officeAddress={landingConfig.officeAddress}
           contactEmail={landingConfig.contactEmail}
           contactPhone={landingConfig.contactPhone}
           googleMapsEmbedUrl={landingConfig.googleMapsEmbedUrl}
+          onOpenInstallApp={() => {
+            previousViewRef.current = currentView;
+            setCurrentView('install_app');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
         />
       )}
 
@@ -1233,6 +1269,8 @@ export default function App() {
           }
         }}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

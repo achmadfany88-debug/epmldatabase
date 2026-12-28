@@ -4,21 +4,25 @@
  */
 
 import React from 'react';
-import { MapPin, Phone, Mail, Clock, ExternalLink } from 'lucide-react';
+import { MapPin, Phone, Mail, Clock, ExternalLink, Smartphone, ArrowRight } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface FooterProps {
   officeAddress?: string;
   contactEmail?: string;
   contactPhone?: string;
   googleMapsEmbedUrl?: string;
+  onOpenInstallApp?: () => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
   officeAddress = 'Jl. Pahlawan No.105, Krembangan, Kota Surabaya, Jawa Timur 60174',
   contactEmail = 'humas_jatim@bi.go.id',
   contactPhone = '(031) 3530351',
-  googleMapsEmbedUrl = 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3957.9405629166827!2d112.73552087574312!3d-7.247596271190538!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x2dd7f9389e74ce91%3A0xe54b9cb7b640db05!2sKantor%20Perwakilan%20Bank%20Indonesia%20Provinsi%20Jawa%20Timur!5e0!3m2!1sid!2sid!4v1700000000000!5m2!1sid!2sid'
+  googleMapsEmbedUrl = 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3957.9405629166827!2d112.73552087574312!3d-7.247596271190538!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x2dd7f9389e74ce91%3A0xe54b9cb7b640db05!2sKantor%20Perwakilan%20Bank%20Indonesia%20Provinsi%20Jawa%20Timur!5e0!3m2!1sid!2sid!4v1700000000000!5m2!1sid!2sid',
+  onOpenInstallApp
 }) => {
+  const { isInstalled } = usePWAInstall();
   return (
     <footer className="bg-slate-900 text-slate-200 border-t border-slate-800 transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -100,8 +104,35 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
         </div>
 
+        {/* Install App Entry Bar (hidden when already installed in standalone mode) */}
+        {onOpenInstallApp && !isInstalled && (
+          <div className="mt-8 p-4 sm:px-5 rounded-xl bg-slate-800/80 border border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-lg bg-blue-900/90 border border-blue-700/60 flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5 text-blue-300" />
+              </div>
+              <div className="min-w-0">
+                <h5 className="text-sm font-bold text-white">
+                  Instal Aplikasi EPML Jatim
+                </h5>
+                <p className="text-xs text-slate-300/90 leading-relaxed">
+                  Pasang langsung di HP Android maupun iPhone (iOS) untuk akses cepat layar penuh.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenInstallApp}
+              className="h-9 px-4 rounded-lg bg-white hover:bg-slate-100 text-blue-950 text-xs font-bold flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+            >
+              <span>Instal Aplikasi</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Bottom Legal bar */}
-        <div className="mt-10 pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-3">
+        <div className="mt-8 pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-3">
           <div>
             &copy; {new Date().getFullYear()} Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur. Hak Cipta Dilindungi Undang-Undang.
           </div>
