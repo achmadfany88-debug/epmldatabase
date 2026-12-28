@@ -91,7 +91,6 @@ import {
   RefreshCw, 
   CheckCircle2, 
   AlertTriangle, 
-  Send, 
   Lock, 
   Database, 
   ExternalLink, 
@@ -234,7 +233,6 @@ interface AdminDashboardProps {
   onOpenDetailBantuan: (item: BantuanItem) => void;
   onOpenQrScanner: (bantuanId?: string) => void;
   onOpenExportReport: () => void;
-  onOpenWhatsApp: (item: BantuanItem) => void;
   onCloseAdmin: () => void;
   onLogout: () => void;
 }
@@ -269,7 +267,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenDetailBantuan,
   onOpenQrScanner,
   onOpenExportReport,
-  onOpenWhatsApp,
   onCloseAdmin,
   onLogout
 }) => {
@@ -2943,13 +2940,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <Eye className="w-4 h-4" />
                               </button>
                               <button
-                                onClick={() => onOpenWhatsApp(item)}
-                                title="Kirim Notifikasi WhatsApp"
-                                className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded"
-                              >
-                                <Send className="w-4 h-4" />
-                              </button>
-                              <button
                                 onClick={() => onOpenEditBantuan(item)}
                                 title="Edit Data Bantuan"
                                 className="p-1.5 text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded"
@@ -3477,14 +3467,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         >
                           <Printer className="w-3.5 h-3.5" />
                           <span>Cetak ({cardCopies}x)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onOpenWhatsApp(item)}
-                          className="py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors cursor-pointer"
-                          title="Kirim Notifikasi WA"
-                        >
-                          <Send className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>

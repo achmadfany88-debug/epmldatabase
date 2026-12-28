@@ -20,7 +20,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Send,
   Sun,
   Trash2,
   Upload,
@@ -49,7 +48,6 @@ interface PencatatanFullPageProps {
   onOpenEditBantuan: (item: BantuanItem) => void;
   onOpenDetailBantuan: (item: BantuanItem) => void;
   onOpenExportReport: () => void;
-  onOpenWhatsApp: (item: BantuanItem) => void;
   onOpenVisualInfografis: () => void;
   onBackToDashboard: () => void;
   onShowToast?: (message: string, variant?: 'info' | 'error') => void;
@@ -84,7 +82,6 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
   onOpenEditBantuan,
   onOpenDetailBantuan,
   onOpenExportReport,
-  onOpenWhatsApp,
   onOpenVisualInfografis,
   onBackToDashboard,
   onShowToast
@@ -669,14 +666,6 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
                             className="p-1.5 text-blue-700 hover:bg-blue-50 dark:hover:bg-slate-800 rounded cursor-pointer"
                           >
                             <Eye className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenWhatsApp(item)}
-                            title="Kirim Notifikasi WhatsApp"
-                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded cursor-pointer"
-                          >
-                            <Send className="w-4 h-4" />
                           </button>
                           {!isReadOnlyRole && (
                             <>

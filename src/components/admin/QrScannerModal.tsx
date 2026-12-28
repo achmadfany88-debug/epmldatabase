@@ -27,7 +27,6 @@ import {
   Camera,
   Upload,
   AlertTriangle,
-  Send,
   MapPin,
   Package,
   Truck,
@@ -64,7 +63,6 @@ interface QrScannerModalProps {
     fotoUrl?: string,
     kondisiPerItem?: KondisiItemBarang[]
   ) => void;
-  onOpenWhatsApp: (item: BantuanItem) => void;
   actorName: string;
 }
 
@@ -85,7 +83,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   bantuanList,
   initialBantuanId,
   onUpdateKondisiFisik,
-  onOpenWhatsApp,
   actorName
 }) => {
   const [manualQrInput, setManualQrInput] = useState('');
@@ -1941,15 +1938,6 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
                 </button>
 
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenWhatsApp(scannedItem)}
-                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Kirim WA</span>
-                  </button>
-
                   <button
                     type="submit"
                     className="px-4 py-2 rounded-xl bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold transition-colors shadow-xs flex items-center gap-1.5 cursor-pointer"

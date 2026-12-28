@@ -49,7 +49,6 @@ import { BantuanFormModal } from './components/admin/BantuanFormModal';
 import { DetailBantuanModal } from './components/admin/DetailBantuanModal';
 import { QrScannerModal } from './components/admin/QrScannerModal';
 import { ExportReportModal } from './components/admin/ExportReportModal';
-import { WhatsAppModal } from './components/admin/WhatsAppModal';
 import { AnomaliModal } from './components/admin/AnomaliModal';
 import { Bell } from 'lucide-react';
 
@@ -128,7 +127,6 @@ export default function App() {
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
   const [qrScannerBantuanId, setQrScannerBantuanId] = useState<string | undefined>(undefined);
   const [isExportReportOpen, setIsExportReportOpen] = useState(false);
-  const [whatsAppBantuan, setWhatsAppBantuan] = useState<BantuanItem | null>(null);
   const [isAnomalyModalOpen, setIsAnomalyModalOpen] = useState(false);
   const [activeSection, setActiveSection] = useState('hero');
 
@@ -957,7 +955,6 @@ export default function App() {
               setIsQrScannerOpen(true);
             }}
             onOpenExportReport={() => setIsExportReportOpen(true)}
-            onOpenWhatsApp={item => setWhatsAppBantuan(item)}
             onCloseAdmin={() => setCurrentView('home')}
             onLogout={handleLogout}
           />
@@ -980,7 +977,6 @@ export default function App() {
             }}
             onOpenDetailBantuan={item => setSelectedDetailBantuan(item)}
             onOpenExportReport={() => setIsExportReportOpen(true)}
-            onOpenWhatsApp={item => setWhatsAppBantuan(item)}
             onOpenVisualInfografis={() => {
               if (typeof window !== 'undefined') {
                 const url = new URL(window.location.href);
@@ -1127,7 +1123,6 @@ export default function App() {
             }}
             onSelectBantuan={item => setSelectedDetailBantuan(item)}
             onOpenQrScanner={() => setIsQrScannerOpen(true)}
-            onOpenWhatsApp={item => setWhatsAppBantuan(item)}
           />
         ) : (
           <LandingPage
@@ -1200,7 +1195,6 @@ export default function App() {
               }
             : undefined
         }
-        onOpenWhatsApp={item => setWhatsAppBantuan(item)}
         onOpenQrScanner={bantuanId => {
           setQrScannerBantuanId(bantuanId || selectedDetailBantuan?.id);
           setIsQrScannerOpen(true);
@@ -1217,7 +1211,6 @@ export default function App() {
         bantuanList={bantuanList}
         initialBantuanId={qrScannerBantuanId}
         onUpdateKondisiFisik={handleUpdateKondisiViaQr}
-        onOpenWhatsApp={item => setWhatsAppBantuan(item)}
         actorName={currentUser?.namaLengkap || 'PIC Lapangan'}
       />
 
@@ -1228,14 +1221,7 @@ export default function App() {
         bantuanList={bantuanList}
       />
 
-      {/* MODAL 6: WHATSAPP NOTIFICATION DISPATCHER */}
-      <WhatsAppModal
-        isOpen={!!whatsAppBantuan}
-        onClose={() => setWhatsAppBantuan(null)}
-        bantuan={whatsAppBantuan}
-      />
-
-      {/* MODAL 7: ANOMALI DISTRIBUSI ALERTS */}
+      {/* MODAL 6: ANOMALI DISTRIBUSI ALERTS */}
       <AnomaliModal
         isOpen={isAnomalyModalOpen}
         onClose={() => setIsAnomalyModalOpen(false)}

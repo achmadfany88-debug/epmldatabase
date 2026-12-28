@@ -27,7 +27,6 @@ interface TrackingSubPageProps {
   onBackToHome: () => void;
   onSelectBantuan?: (item: BantuanItem) => void;
   onOpenQrScanner?: () => void;
-  onOpenWhatsApp?: (item: BantuanItem) => void;
 }
 
 const TAHAPAN_ORDER = [

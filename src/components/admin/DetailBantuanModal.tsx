@@ -14,7 +14,6 @@ import {
   QrCode, 
   Download, 
   ExternalLink, 
-  Send, 
   Calendar, 
   Clock, 
   ShieldCheck, 
@@ -34,7 +33,6 @@ interface DetailBantuanModalProps {
   onClose: () => void;
   bantuan: BantuanItem | null;
   onEdit?: (bantuan: BantuanItem) => void;
-  onOpenWhatsApp: (bantuan: BantuanItem) => void;
   onOpenQrScanner?: (bantuanId?: string) => void;
 }
 
@@ -43,7 +41,6 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
   onClose,
   bantuan,
   onEdit,
-  onOpenWhatsApp,
   onOpenQrScanner
 }) => {
   const [lightboxState, setLightboxState] = useState<{
@@ -359,15 +356,6 @@ export const DetailBantuanModal: React.FC<DetailBantuanModalProps> = ({
                   <span>Lng: {bantuan.longitude}</span>
                 </div>
               </div>
-
-              {/* Quick WhatsApp trigger */}
-              <button
-                onClick={() => onOpenWhatsApp(bantuan)}
-                className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-2 transition-colors shadow-xs"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Kirim Notifikasi WhatsApp ke Penerima ({bantuan.noHp})</span>
-              </button>
             </div>
           </div>
 
