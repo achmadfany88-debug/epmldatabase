@@ -240,6 +240,10 @@ function mapDbRowToBantuanItem(
       driveMeta.tanggalPencatatan ||
       existingLocal?.tanggalPencatatan ||
       (row.created_at ? String(row.created_at).slice(0, 10) : ''),
+    tanggalSurvei:
+      driveMeta.tanggalSurvei ||
+      existingLocal?.tanggalSurvei ||
+      '',
     tanggalPenyaluran: driveMeta.tanggalPenyaluranUnset
       ? ''
       : (row.tanggal_penyaluran || existingLocal?.tanggalPenyaluran || ''),
@@ -719,6 +723,7 @@ export const bantuanRepository = {
           driveLastSyncedAt: item.driveLastSyncedAt,
           statusPembayaranVendor: item.statusPembayaranVendor || 'Belum Dibayar',
           tanggalPencatatan: item.tanggalPencatatan || '',
+          tanggalSurvei: item.tanggalSurvei || '',
           tanggalPenyaluranUnset: !item.tanggalPenyaluran,
           triwulanUnset: !item.triwulan
         };

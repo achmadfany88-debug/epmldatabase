@@ -879,7 +879,14 @@ export default function App() {
       {currentView !== 'admin' && currentView !== 'pencatatan_full' && currentView !== 'visual_infografis' && currentView !== 'install_app' && (
         <Navbar
           currentUser={currentUser}
-          onOpenLogin={() => setIsLoginModalOpen(true)}
+          onOpenLogin={() => {
+            if (currentUser) {
+              setCurrentView('admin');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+              setIsLoginModalOpen(true);
+            }
+          }}
           onOpenAdmin={() => setCurrentView('admin')}
           onLogout={handleLogout}
           darkMode={darkMode}
@@ -1161,7 +1168,14 @@ export default function App() {
             landingConfig={landingConfig}
             artikelList={artikelList}
             jadwalKalender={jadwalKalender}
-            onOpenLogin={() => setIsLoginModalOpen(true)}
+            onOpenLogin={() => {
+              if (currentUser) {
+                setCurrentView('admin');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              } else {
+                setIsLoginModalOpen(true);
+              }
+            }}
             onSelectBantuan={item => setSelectedDetailBantuan(item)}
             onOpenQrScanner={() => setIsQrScannerOpen(true)}
             onNavigateToTracking={() => {

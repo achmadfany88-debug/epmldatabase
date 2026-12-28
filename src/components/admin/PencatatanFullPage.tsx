@@ -28,6 +28,7 @@ import {
 import {
   BantuanItem,
   KategoriSumberBantuan,
+  StatusAsesmen,
   UserAccount
 } from '../../types';
 import { WILAYAH_KERJA_KPW_JATIM } from '../../data/initialData';
@@ -105,6 +106,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<BantuanItem | null>(null);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [selectedItemsDetail, setSelectedItemsDetail] = useState<BantuanItem | null>(null);
+  const [acceptedPromptItem, setAcceptedPromptItem] = useState<BantuanItem | null>(null);
 
   const availableYears = useMemo(() => {
     const years = Array.from(new Set(bantuanList.map(b => b.tahun))).sort((a, b) => b - a);
@@ -133,7 +135,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
   // Filtered list driving BOTH infographics and table
   const filteredList = useMemo(() => {
     const q = tableSearch.trim().toLowerCase();
-    return bantuanList.filter(b => {
+    const matched = bantuanList.filter(b => {
       const katInisiatif: KategoriSumberBantuan =
         b.kategoriInisiatif === 'Eksternal' ? 'Eksternal' : 'BI Driven';
 
@@ -158,6 +160,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
 
       return matchSearch && matchTahun && matchKab && matchLembaga && matchPilar && matchInisiatif && matchStatus;
     });
+    return StorageService.sortBantuanByInputOrder(matched).reverse();
   }, [
     bantuanList,
     tableSearch,
@@ -208,6 +211,46 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
       });
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
+  };
+
+  const handleQuickChangeStatusAsesmen = (item: BantuanItem, newStatus: StatusAsesmen) => {
+    if (isReadOnlyRole) return;
+    const prevStatus = item.statusAsesmen || 'Asesmen';
+    if (prevStatus === newStatus) return;
+
+    const updatedItem: BantuanItem = {
+      ...item,
+      statusAsesmen: newStatus,
+      statusTahap:
+        newStatus === 'Disetujui'
+          ? item.statusTahap === 'Asesmen'
+            ? 'Pengadaan'
+            : item.statusTahap
+          : newStatus === 'Ditolak'
+          ? 'Asesmen'
+          : item.statusTahap === 'Pengadaan'
+          ? 'Asesmen'
+          : item.statusTahap,
+      statusPembayaranVendor:
+        newStatus === 'Disetujui' ? item.statusPembayaranVendor || 'Belum Dibayar' : 'Belum Dibayar'
+    };
+
+    void bantuanRepository
+      .save(updatedItem, currentUser.namaLengkap, currentUser.role, currentUser.allowedMenus)
+      .then(async res => {
+        if (!res.success && res.error) {
+          onShowToast?.(`Tersimpan lokal, sinkronisasi Supabase tertunda: ${res.error}`, 'error');
+        } else if (res.source === 'supabase' && onHydrateFromSupabase) {
+          await onHydrateFromSupabase();
+        }
+      });
+
+    onUpdateBantuanList(StorageService.getBantuanList());
+    onRefreshData();
+
+    if (newStatus === 'Disetujui' && prevStatus !== 'Disetujui') {
+      setAcceptedPromptItem(updatedItem);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -332,15 +375,15 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
         {/* SECTION A: SEARCH, ACTIONS & MULTI-FILTER TOOLBAR */}
         <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
           {/* Row 1: Search & Action Buttons */}
-          <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[260px]">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={tableSearch}
                 onChange={e => setTableSearch(e.target.value)}
                 placeholder="Cari ID Bantuan, Nama Lembaga Penerima, Kabupaten/Kota, PIC, Detail, atau Alamat..."
-                className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-800"
+                className="w-full h-9 pl-10 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-800/20 focus:border-blue-800"
               />
             </div>
 
@@ -578,21 +621,48 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
                         </select>
                       </td>
                       <td className="p-3 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                        <select
+                          disabled={isReadOnlyRole}
+                          value={item.statusAsesmen || 'Asesmen'}
+                          onChange={e =>
+                            handleQuickChangeStatusAsesmen(
+                              item,
+                              e.target.value as StatusAsesmen
+                            )
+                          }
+                          title="Ubah Status Asesmen"
+                          className={`h-7 px-2.5 pr-6 rounded-md text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
                             item.statusAsesmen === 'Disetujui'
-                              ? 'bg-emerald-600 text-white'
+                              ? 'bg-emerald-600 text-white border-emerald-700'
                               : item.statusAsesmen === 'Ditolak'
-                              ? 'bg-red-600 text-white'
+                              ? 'bg-red-600 text-white border-red-700'
                               : item.statusAsesmen === 'Menunggu Tindak Lanjut'
-                              ? 'bg-amber-500 text-white'
-                              : 'bg-blue-900 text-white'
+                              ? 'bg-amber-500 text-white border-amber-600'
+                              : 'bg-blue-900 text-white border-blue-950'
                           }`}
                         >
-                          {item.statusAsesmen === 'Disetujui'
-                            ? 'Diterima / Disetujui'
-                            : (item.statusAsesmen || 'Asesmen')}
-                        </span>
+                          <option value="Asesmen" className="bg-white text-slate-900">
+                            Asesmen
+                          </option>
+                          {(currentInisiatif === 'Eksternal' ||
+                            item.statusAsesmen === 'Menunggu Tindak Lanjut') && (
+                            <option
+                              value="Menunggu Tindak Lanjut"
+                              className="bg-white text-slate-900"
+                            >
+                              Menunggu Tindak Lanjut
+                            </option>
+                          )}
+                          <option value="Disetujui" className="bg-white text-slate-900">
+                            Diterima / Disetujui
+                          </option>
+                          {(currentInisiatif === 'Eksternal' ||
+                            item.statusAsesmen === 'Ditolak') && (
+                            <option value="Ditolak" className="bg-white text-slate-900">
+                              Ditolak
+                            </option>
+                          )}
+                        </select>
                       </td>
                       <td className="p-3 whitespace-nowrap font-mono text-[10px] tabular-nums">
                         <span className="block text-slate-700 dark:text-slate-200">
@@ -857,6 +927,47 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
                 className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
               >
                 {isDeleting ? 'Menghapus...' : 'Ya, Hapus Data'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {acceptedPromptItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Status Diubah ke Diterima
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <strong>Silahkan lengkapi data setelah diterima</strong> untuk{' '}
+                  <strong>{acceptedPromptItem.namaPenerima}</strong> ({acceptedPromptItem.id}), seperti data vendor, tahap distribusi, tanggal survei, dan dokumentasi.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setAcceptedPromptItem(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = acceptedPromptItem;
+                  setAcceptedPromptItem(null);
+                  onOpenEditBantuan(target);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Lengkapi Data Sekarang
               </button>
             </div>
           </div>

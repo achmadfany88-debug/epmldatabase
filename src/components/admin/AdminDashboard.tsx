@@ -51,6 +51,7 @@ import {
   LandingPageConfig,
   PaguKategoriLimits,
   PaguPilarLimits,
+  StatusAsesmen,
   SystemAuditLog, 
   UserAccount, 
   UserRole,
@@ -510,6 +511,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       .then(notifySupabaseSyncResult);
     onUpdateBantuanList(StorageService.getBantuanList());
     onRefreshData();
+  };
+
+  const [acceptedPromptItem, setAcceptedPromptItem] = useState<BantuanItem | null>(null);
+
+  const handleQuickChangeStatusAsesmen = (item: BantuanItem, newStatus: StatusAsesmen) => {
+    if (isReadOnlyRole) return;
+    const prevStatus = item.statusAsesmen || 'Asesmen';
+    if (prevStatus === newStatus) return;
+
+    const updatedItem: BantuanItem = {
+      ...item,
+      statusAsesmen: newStatus,
+      statusTahap:
+        newStatus === 'Disetujui'
+          ? item.statusTahap === 'Asesmen'
+            ? 'Pengadaan'
+            : item.statusTahap
+          : newStatus === 'Ditolak'
+          ? 'Asesmen'
+          : item.statusTahap === 'Pengadaan'
+          ? 'Asesmen'
+          : item.statusTahap,
+      statusPembayaranVendor:
+        newStatus === 'Disetujui' ? item.statusPembayaranVendor || 'Belum Dibayar' : 'Belum Dibayar'
+    };
+
+    void bantuanRepository
+      .save(updatedItem, currentUser.namaLengkap, currentUser.role, currentUser.allowedMenus)
+      .then(notifySupabaseSyncResult);
+    onUpdateBantuanList(StorageService.getBantuanList());
+    onRefreshData();
+
+    if (newStatus === 'Disetujui' && prevStatus !== 'Disetujui') {
+      setAcceptedPromptItem(updatedItem);
+    }
   };
 
   // Search & Filter in Table
@@ -1057,7 +1093,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Filtered Table List
   const filteredTableList = useMemo(() => {
-    return bantuanList.filter(b => {
+    const matched = bantuanList.filter(b => {
       const katInisiatif = b.kategoriInisiatif || 'BI Driven';
       const matchSearch =
         b.id.toLowerCase().includes(tableSearch.toLowerCase()) ||
@@ -1079,6 +1115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       return matchSearch && matchKab && matchKatLembaga && matchKat && matchKatInisiatif && matchThp && matchThn;
     });
+    return StorageService.sortBantuanByInputOrder(matched).reverse();
   }, [bantuanList, tableSearch, filterKabupaten, filterKategoriLembaga, filterKategori, filterKategoriInisiatif, filterTahap, filterTahun]);
 
   // Pagination calculation
@@ -1687,8 +1724,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0">
         <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 lg:gap-4">
           {/* Left: Institutional Identity */}
-          <div className="flex items-center gap-3 min-w-0 shrink">
-            <div className="w-10 h-10 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-slate-200/80 dark:ring-slate-700">
+          <button
+            type="button"
+            onClick={onCloseAdmin}
+            title="Kembali ke Dashboard Publik (tanpa keluar akun)"
+            className="flex items-center gap-3 min-w-0 shrink text-left group focus:outline-none cursor-pointer"
+          >
+            <div className="w-10 h-10 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-slate-200/80 dark:ring-slate-700 group-hover:scale-105 transition-transform">
               <img
                 src="/assets/aistudio/Logo_BI_Bulat_27bc9deb.png"
                 alt="Logo Bank Indonesia"
@@ -1705,7 +1747,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Panel Administrator
                 </span>
               </div>
-              <h1 className="text-sm sm:text-[15px] font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
+              <h1 className="text-sm sm:text-[15px] font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate group-hover:text-blue-900 dark:group-hover:text-blue-300 transition-colors">
                 <span className="hidden xl:inline">
                   Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur
                 </span>
@@ -1714,7 +1756,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
               </h1>
             </div>
-          </div>
+          </button>
 
           {/* Right: Single-Row Proportional Utility & Session Controls */}
           <div className="flex flex-wrap lg:flex-nowrap items-center justify-between lg:justify-end gap-2 shrink-0">
@@ -2591,20 +2633,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="space-y-4 animate-in fade-in duration-150">
             {/* Proportional Search, Filter & Action Bar */}
             <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-              {/* Row 1: Search Input + Primary Action Buttons */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              {/* Row 1: Full-width Search Input + Action Buttons Row */}
+              <div className="space-y-2.5">
+                <div className="relative w-full">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     placeholder="Cari ID Bantuan, Nama Lembaga Penerima, Kabupaten/Kota, Kategori (BI Driven/Eksternal), Vendor, atau PIC..."
                     value={tableSearch}
                     onChange={e => setTableSearch(e.target.value)}
-                    className="w-full h-9 pl-9 pr-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 transition-colors"
+                    className="w-full h-10 pl-10 pr-4 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
                   />
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   {(tableSearch || filterTahun !== 'ALL' || filterKabupaten !== '' || filterKategoriLembaga !== 'ALL' || filterKategori !== 'ALL' || filterKategoriInisiatif !== 'ALL') && (
                     <button
                       type="button"
@@ -2854,30 +2896,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </select>
                           </td>
                           <td className="p-3 text-center whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold tracking-wide shadow-2xs ${
+                            <select
+                              disabled={isReadOnlyRole}
+                              value={item.statusAsesmen || 'Asesmen'}
+                              onChange={e =>
+                                handleQuickChangeStatusAsesmen(
+                                  item,
+                                  e.target.value as StatusAsesmen
+                                )
+                              }
+                              title="Ubah Status Asesmen"
+                              className={`h-7 px-2.5 pr-6 rounded-md text-[11px] font-bold tracking-wide shadow-2xs border transition-colors cursor-pointer disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
                                 item.statusAsesmen === 'Disetujui'
-                                  ? 'bg-emerald-600 text-white border border-emerald-700'
+                                  ? 'bg-emerald-600 text-white border-emerald-700'
                                   : item.statusAsesmen === 'Ditolak'
-                                  ? 'bg-red-600 text-white border border-red-700'
+                                  ? 'bg-red-600 text-white border-red-700'
                                   : item.statusAsesmen === 'Menunggu Tindak Lanjut'
-                                  ? 'bg-amber-500 text-white border border-amber-600'
-                                  : 'bg-[#002B66] text-white border border-blue-950'
+                                  ? 'bg-amber-500 text-white border-amber-600'
+                                  : 'bg-[#002B66] text-white border-blue-950'
                               }`}
                             >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  item.statusAsesmen === 'Disetujui'
-                                    ? 'bg-emerald-200'
-                                    : item.statusAsesmen === 'Ditolak'
-                                    ? 'bg-red-200'
-                                    : item.statusAsesmen === 'Menunggu Tindak Lanjut'
-                                    ? 'bg-amber-100'
-                                    : 'bg-blue-300'
-                                }`}
-                              />
-                              {item.statusAsesmen || 'Asesmen'}
-                            </span>
+                              <option value="Asesmen" className="bg-white text-slate-900">
+                                Asesmen
+                              </option>
+                              {(currentInisiatif === 'Eksternal' ||
+                                item.statusAsesmen === 'Menunggu Tindak Lanjut') && (
+                                <option
+                                  value="Menunggu Tindak Lanjut"
+                                  className="bg-white text-slate-900"
+                                >
+                                  Menunggu Tindak Lanjut
+                                </option>
+                              )}
+                              <option value="Disetujui" className="bg-white text-slate-900">
+                                Diterima / Disetujui
+                              </option>
+                              {(currentInisiatif === 'Eksternal' ||
+                                item.statusAsesmen === 'Ditolak') && (
+                                <option value="Ditolak" className="bg-white text-slate-900">
+                                  Ditolak
+                                </option>
+                              )}
+                            </select>
                           </td>
                           <td className="p-3 min-w-[200px] max-w-[260px]">
                             <p
@@ -5599,6 +5659,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           }
         }}
       />
+
+      {acceptedPromptItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Status Diubah ke Diterima
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <strong>Silahkan lengkapi data setelah diterima</strong> untuk{' '}
+                  <strong>{acceptedPromptItem.namaPenerima}</strong> ({acceptedPromptItem.id}), seperti data vendor, tahap distribusi, tanggal survei, dan dokumentasi.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setAcceptedPromptItem(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = acceptedPromptItem;
+                  setAcceptedPromptItem(null);
+                  onOpenEditBantuan(target);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Lengkapi Data Sekarang
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

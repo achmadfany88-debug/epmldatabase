@@ -153,6 +153,7 @@ export interface BantuanItem {
   kondisiPerItem?: KondisiItemBarang[];
   catatanKondisiFisik?: string;
   tanggalPencatatan?: string; // YYYY-MM-DD (ditampilkan & diinput dalam format dd/mm/yyyy)
+  tanggalSurvei?: string; // YYYY-MM-DD (ditampilkan & diinput dalam format dd/mm/yyyy)
   tanggalPenyaluran: string; // YYYY-MM-DD atau '' jika belum diisi
   tanggalJadwalMonitoring?: string;
   triwulan: 'Q1' | 'Q2' | 'Q3' | 'Q4' | '';

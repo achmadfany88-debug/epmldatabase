@@ -155,6 +155,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
       catatanKondisiFisik: '',
       tanggalPencatatan: new Date().toISOString().slice(0, 10),
+      tanggalSurvei: '',
       tanggalPenyaluran: '',
       tanggalJadwalMonitoring: '',
       triwulan: '',
@@ -169,8 +170,9 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
   const [tanggalPencatatanInput, setTanggalPencatatanInput] = useState<string>(() =>
     isoToDdMmYyyy(new Date().toISOString().slice(0, 10))
   );
+  const [tanggalSurveiInput, setTanggalSurveiInput] = useState<string>('');
   const [tanggalPenyaluranInput, setTanggalPenyaluranInput] = useState<string>('');
-  const [dateFieldErrors, setDateFieldErrors] = useState<{ pencatatan?: string; penyaluran?: string }>({});
+  const [dateFieldErrors, setDateFieldErrors] = useState<{ pencatatan?: string; survei?: string; penyaluran?: string }>({});
 
   const [vendorItems, setVendorItems] = useState<ItemBarangVendor[]>([]);
 
@@ -213,7 +215,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
   const [prognosaItems, setPrognosaItems] = useState<FormVendorItem[]>([
     {
       id: `prg-${Date.now()}-1`,
-      namaBarang: 'Personal Computer / Laptop',
+      namaBarang: '',
       spesifikasi: '',
       qty: '',
       satuan: 'Unit',
@@ -234,7 +236,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       items: [
         {
           id: `itm-${Date.now()}-1`,
-          namaBarang: 'Personal Computer / Laptop',
+          namaBarang: '',
           spesifikasi: '',
           qty: '',
           satuan: 'Unit',
@@ -266,12 +268,17 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       const initialRecordDate =
         initialItem.tanggalPencatatan ||
         (initialItem.createdAt ? initialItem.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10));
+      const initialSurveyDate =
+        initialItem.tanggalSurvei ||
+        ((initialItem.kategoriInisiatif || 'BI Driven') === 'BI Driven' ? initialItem.tanggalPencatatan || '' : '');
       setFormData({
         ...initialItem,
         tanggalPencatatan: initialRecordDate,
+        tanggalSurvei: initialSurveyDate,
         triwulan: initialItem.triwulan || ''
       });
       setTanggalPencatatanInput(isoToDdMmYyyy(initialRecordDate));
+      setTanggalSurveiInput(isoToDdMmYyyy(initialSurveyDate));
       setTanggalPenyaluranInput(isoToDdMmYyyy(initialItem.tanggalPenyaluran));
       setDateFieldErrors({});
       setVendorItems(initialItem.daftarBarangVendor || []);
@@ -345,7 +352,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             vItems = [
               {
                 id: `itm-${Date.now()}-${vIdx}-1`,
-                namaBarang: (v.kategoriPengadaan && v.kategoriPengadaan[0]) || jenisArr[0] || 'Barang Bantuan',
+                namaBarang: (v.kategoriPengadaan && v.kategoriPengadaan[0]) || '',
                 spesifikasi: '',
                 qty: initialItem.qty || '',
                 satuan: initialItem.satuan || 'Unit',
@@ -373,7 +380,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             : [
                 {
                   id: `prg-${Date.now()}-1`,
-                  namaBarang: jenisArr[0] || 'Personal Computer / Laptop',
+                  namaBarang: '',
                   spesifikasi: '',
                   qty: '',
                   satuan: 'Unit',
@@ -396,7 +403,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           vItems = [
             {
               id: `itm-${Date.now()}-1`,
-              namaBarang: jenisArr[0] || 'Barang Bantuan',
+              namaBarang: '',
               spesifikasi: '',
               qty: initialItem.qty || '',
               satuan: initialItem.satuan || 'Unit',
@@ -433,7 +440,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             : [
                 {
                   id: `prg-${Date.now()}-1`,
-                  namaBarang: jenisArr[0] || 'Personal Computer / Laptop',
+                  namaBarang: '',
                   spesifikasi: initialItem.detailBantuan || '',
                   qty: initialItem.qty || '',
                   satuan: initialItem.satuan || 'Unit',
@@ -464,6 +471,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       setTransitionNotice('');
       setDateFieldErrors({});
       setTanggalPencatatanInput(isoToDdMmYyyy(todayIso));
+      setTanggalSurveiInput('');
       setTanggalPenyaluranInput('');
       setFormData({
         id: `EPML-JTM-${activeYr}-${Math.floor(100 + Math.random() * 900)}`,
@@ -491,6 +499,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         statusKondisiFisik: 'Belum Diterima / Tahap Asesmen',
         catatanKondisiFisik: '',
         tanggalPencatatan: todayIso,
+        tanggalSurvei: '',
         tanggalPenyaluran: '',
         tanggalJadwalMonitoring: '',
         triwulan: '',
@@ -511,7 +520,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       setPrognosaItems([
         {
           id: `prg-${Date.now()}-1`,
-          namaBarang: 'Personal Computer / Laptop',
+          namaBarang: '',
           spesifikasi: '',
           qty: '',
           satuan: 'Unit',
@@ -530,7 +539,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           items: [
             {
               id: `itm-${Date.now()}-1`,
-              namaBarang: 'Personal Computer / Laptop',
+              namaBarang: '',
               spesifikasi: '',
               qty: '',
               satuan: 'Unit',
@@ -549,6 +558,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
   const isVendorMode = formData.statusAsesmen === 'Disetujui';
   const isRejectedMode = formData.statusAsesmen === 'Ditolak';
   const isPrognosaMode = !isVendorMode && !isRejectedMode;
+  const isEksternalKategori = (formData.kategoriInisiatif || 'BI Driven') === 'Eksternal';
 
   // Real-time calculated Total Nominal (from Vendor items when Diterima/Disetujui, or Prognosa items when Asesmen/Menunggu Tindak Lanjut)
   const totalNominalBantuan = useMemo(() => {
@@ -603,7 +613,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     }));
   };
 
-  // Handle Multiple Choice Jenis Barang
+  // Handle Multiple Choice Jenis Barang (synced directly into Prognosa items when in Prognosa mode)
   const handleToggleJenisBarang = (item: JenisBarang) => {
     const isSelected = selectedJenisBarang.includes(item);
     if (isSelected) {
@@ -611,6 +621,20 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       const updated = selectedJenisBarang.filter(j => j !== item);
       setSelectedJenisBarang(updated);
       setSpesifikasiList(prev => prev.filter(s => s.jenisBarang !== item));
+      if (isPrognosaMode) {
+        setPrognosaItems(prev => {
+          if (prev.length <= 1) return prev;
+          const idx = prev.findIndex(
+            p =>
+              p.namaBarang.trim().toLowerCase() === item.toLowerCase() &&
+              !p.spesifikasi.trim() &&
+              (p.qty === '' || Number(p.qty) === 0) &&
+              (p.hargaSatuan === '' || Number(p.hargaSatuan) === 0)
+          );
+          if (idx === -1) return prev;
+          return prev.filter((_, i) => i !== idx);
+        });
+      }
     } else {
       const updated = [...selectedJenisBarang, item];
       setSelectedJenisBarang(updated);
@@ -621,18 +645,35 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           deskripsi: ''
         }
       ]);
-    }
-  };
-
-  // Handle update specification description for an item
-  const handleUpdateSpesifikasi = (jenis: JenisBarang, deskripsi: string) => {
-    setSpesifikasiList(prev => {
-      const exists = prev.some(s => s.jenisBarang === jenis);
-      if (!exists) {
-        return [...prev, { jenisBarang: jenis, deskripsi }];
+      if (isPrognosaMode) {
+        setPrognosaItems(prev => {
+          const alreadyExists = prev.some(
+            p => p.namaBarang.trim().toLowerCase() === item.toLowerCase()
+          );
+          if (alreadyExists) return prev;
+          if (
+            prev.length === 1 &&
+            !prev[0].namaBarang.trim() &&
+            !prev[0].spesifikasi.trim() &&
+            (prev[0].qty === '' || Number(prev[0].qty) === 0) &&
+            (prev[0].hargaSatuan === '' || Number(prev[0].hargaSatuan) === 0)
+          ) {
+            return [{ ...prev[0], namaBarang: item }];
+          }
+          return [
+            ...prev,
+            {
+              id: `prg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              namaBarang: item,
+              spesifikasi: '',
+              qty: '',
+              satuan: 'Unit',
+              hargaSatuan: ''
+            }
+          ];
+        });
       }
-      return prev.map(s => s.jenisBarang === jenis ? { ...s, deskripsi } : s);
-    });
+    }
   };
 
   // Handle Status Asesmen switch: seamlessly migrate Prognosa <-> Vendor data
@@ -655,7 +696,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           : [
               {
                 id: `itm-${Date.now()}-1`,
-                namaBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
+                namaBarang: '',
                 spesifikasi: '',
                 qty: '',
                 satuan: 'Unit',
@@ -737,7 +778,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       ...prev,
       {
         id: `prg-${Date.now()}-${prev.length + 1}`,
-        namaBarang: selectedJenisBarang[0] || 'Barang Bantuan',
+        namaBarang: '',
         spesifikasi: '',
         qty: '',
         satuan: 'Unit',
@@ -795,7 +836,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         items: [
           {
             id: `itm-${Date.now()}-1`,
-            namaBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
+            namaBarang: '',
             spesifikasi: '',
             qty: '',
             satuan: 'Unit',
@@ -820,7 +861,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           items: [
             {
               id: `itm-${Date.now()}-1`,
-              namaBarang: selectedJenisBarang[0] || 'Personal Computer / Laptop',
+              namaBarang: '',
               spesifikasi: '',
               qty: '',
               satuan: 'Unit',
@@ -897,10 +938,9 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     setRekananVendors(prev => {
       const next = [...prev];
       const vendor = next[vendorIdx];
-      const defaultItemName = (vendor.kategoriPengadaan && vendor.kategoriPengadaan[0]) || selectedJenisBarang[0] || 'Barang Bantuan';
       const newItem: FormVendorItem = {
         id: `itm-${Date.now()}-${(vendor.items || []).length + 1}`,
-        namaBarang: defaultItemName,
+        namaBarang: '',
         spesifikasi: '',
         qty: '',
         satuan: 'Unit',
@@ -1002,27 +1042,33 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
 
     // Validate flexible dd/mm/yyyy dates when sections 3-6 are visible (non-Ditolak)
     let resolvedTanggalPencatatan = formData.tanggalPencatatan || new Date().toISOString().slice(0, 10);
+    let resolvedTanggalSurvei = formData.tanggalSurvei || '';
     let resolvedTanggalPenyaluran = formData.tanggalPenyaluran || '';
 
     if (!isRejectedMode) {
       const parsedPencatatan = ddMmYyyyToIso(tanggalPencatatanInput);
+      const parsedSurvei = ddMmYyyyToIso(tanggalSurveiInput);
       const parsedPenyaluran = ddMmYyyyToIso(tanggalPenyaluranInput);
-      const nextErrors: { pencatatan?: string; penyaluran?: string } = {};
+      const nextErrors: { pencatatan?: string; survei?: string; penyaluran?: string } = {};
 
       if (parsedPencatatan === null) {
         nextErrors.pencatatan = 'Format tanggal harus dd/mm/yyyy yang valid (contoh: 23/12/2026).';
+      }
+      if (parsedSurvei === null) {
+        nextErrors.survei = 'Format tanggal harus dd/mm/yyyy yang valid (contoh: 23/12/2026).';
       }
       if (parsedPenyaluran === null) {
         nextErrors.penyaluran = 'Format tanggal harus dd/mm/yyyy yang valid (contoh: 23/12/2026).';
       }
 
-      if (nextErrors.pencatatan || nextErrors.penyaluran) {
+      if (nextErrors.pencatatan || nextErrors.survei || nextErrors.penyaluran) {
         setDateFieldErrors(nextErrors);
         return;
       }
 
       setDateFieldErrors({});
       resolvedTanggalPencatatan = parsedPencatatan || new Date().toISOString().slice(0, 10);
+      resolvedTanggalSurvei = parsedSurvei || '';
       resolvedTanggalPenyaluran = parsedPenyaluran || '';
     }
 
@@ -1129,7 +1175,12 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       namaPenerima: formData.namaPenerima!,
       picAsesmen: formData.picAsesmen || actorName,
       kategoriInisiatif: (formData.kategoriInisiatif as KategoriSumberBantuan) || 'BI Driven',
-      statusAsesmen: (formData.statusAsesmen as StatusAsesmen) || 'Asesmen',
+      statusAsesmen:
+        (formData.kategoriInisiatif || 'BI Driven') === 'BI Driven' &&
+        (formData.statusAsesmen === 'Menunggu Tindak Lanjut' ||
+          formData.statusAsesmen === 'Ditolak')
+          ? 'Asesmen'
+          : ((formData.statusAsesmen as StatusAsesmen) || 'Asesmen'),
       alamat: formData.alamat || '',
       kabupatenKota: formData.kabupatenKota || 'Kota Surabaya',
       latitude: Number(formData.latitude) || -7.2575,
@@ -1160,6 +1211,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
         : ((formData.statusKondisiFisik as StatusKondisiFisik) || 'Belum Diterima / Tahap Asesmen'),
       catatanKondisiFisik: formData.catatanKondisiFisik || '',
       tanggalPencatatan: resolvedTanggalPencatatan,
+      tanggalSurvei: isRejectedMode ? '' : resolvedTanggalSurvei,
       tanggalPenyaluran: isRejectedMode ? '' : resolvedTanggalPenyaluran,
       tanggalJadwalMonitoring: isRejectedMode ? '' : (formData.tanggalJadwalMonitoring || ''),
       triwulan: isRejectedMode ? '' : ((formData.triwulan as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '') || ''),
@@ -1250,6 +1302,180 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
     'Barang Diterima',
     'Penjadwalan Monitoring Bantuan'
   ];
+
+  const renderTanggalField = (label: string, ariaLabel: string) => (
+    <div>
+      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+        {label}
+      </label>
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          inputMode="numeric"
+          maxLength={10}
+          placeholder="dd/mm/yyyy"
+          value={tanggalPencatatanInput}
+          onChange={e => {
+            const formatted = formatDdMmYyyyInput(e.target.value, tanggalPencatatanInput);
+            setTanggalPencatatanInput(formatted);
+            const iso = ddMmYyyyToIso(formatted);
+            if (iso !== null) {
+              setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
+              setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
+            }
+          }}
+          className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
+            dateFieldErrors.pencatatan
+              ? 'border-red-500 focus:ring-red-500'
+              : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
+          }`}
+        />
+        <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
+          <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+          <input
+            type="date"
+            aria-label={ariaLabel}
+            value={formData.tanggalPencatatan || ''}
+            onChange={e => {
+              const iso = e.target.value;
+              setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
+              setTanggalPencatatanInput(isoToDdMmYyyy(iso));
+              setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
+            }}
+            className="absolute inset-0 opacity-0 cursor-pointer"
+          />
+        </div>
+      </div>
+      {dateFieldErrors.pencatatan && (
+        <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.pencatatan}</p>
+      )}
+    </div>
+  );
+
+  const tanggalSurveiField = (
+    <div>
+      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+        Tanggal Survei (dd/mm/yyyy)
+      </label>
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          inputMode="numeric"
+          maxLength={10}
+          placeholder="dd/mm/yyyy"
+          value={tanggalSurveiInput}
+          onChange={e => {
+            const formatted = formatDdMmYyyyInput(e.target.value, tanggalSurveiInput);
+            setTanggalSurveiInput(formatted);
+            const iso = ddMmYyyyToIso(formatted);
+            if (iso !== null) {
+              setFormData(prev => ({ ...prev, tanggalSurvei: iso }));
+              setDateFieldErrors(prev => ({ ...prev, survei: undefined }));
+            }
+          }}
+          className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
+            dateFieldErrors.survei
+              ? 'border-red-500 focus:ring-red-500'
+              : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
+          }`}
+        />
+        <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
+          <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+          <input
+            type="date"
+            aria-label="Pilih Tanggal Survei"
+            value={formData.tanggalSurvei || ''}
+            onChange={e => {
+              const iso = e.target.value;
+              setFormData(prev => ({ ...prev, tanggalSurvei: iso }));
+              setTanggalSurveiInput(isoToDdMmYyyy(iso));
+              setDateFieldErrors(prev => ({ ...prev, survei: undefined }));
+            }}
+            className="absolute inset-0 opacity-0 cursor-pointer"
+          />
+        </div>
+      </div>
+      {dateFieldErrors.survei && (
+        <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.survei}</p>
+      )}
+    </div>
+  );
+
+  const tahunAnggaranField = (
+    <div>
+      <div className="flex items-center justify-between mb-1 gap-2">
+        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
+          Tahun Anggaran (Otomatis Buat Folder Drive)
+        </label>
+        <button
+          type="button"
+          onClick={async () => {
+            const nextYr = (formData.tahun || getActiveBudgetYear()) + 1;
+            setActiveBudgetYear(nextYr);
+            const updatedId =
+              !initialItem && formData.id
+                ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${nextYr}-`)
+                : formData.id;
+            setFormData(prev => ({
+              ...prev,
+              tahun: nextYr,
+              id: updatedId
+            }));
+            const token = await getAccessToken();
+            if (token) {
+              ensureYearlyArchiveFoldersForYear(nextYr, token).catch(() => {});
+            }
+          }}
+          className="text-[10px] font-bold text-blue-900 dark:text-blue-300 hover:underline cursor-pointer shrink-0"
+          title="Tambah / beralih ke tahun anggaran berikutnya & buat folder otomatis"
+        >
+          + Tahun Berikutnya
+        </button>
+      </div>
+      <select
+        value={formData.tahun || getActiveBudgetYear()}
+        onChange={async e => {
+          const selectedYr = parseInt(e.target.value, 10) || getActiveBudgetYear();
+          setActiveBudgetYear(selectedYr);
+          const updatedId =
+            !initialItem && formData.id
+              ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${selectedYr}-`)
+              : formData.id;
+          setFormData(prev => ({
+            ...prev,
+            tahun: selectedYr,
+            id: updatedId
+          }));
+          const token = await getAccessToken();
+          if (token) {
+            ensureYearlyArchiveFoldersForYear(selectedYr, token).catch(() => {});
+          }
+        }}
+        className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold"
+      >
+        {Array.from(
+          new Set([
+            2024,
+            2025,
+            2026,
+            2027,
+            2028,
+            2029,
+            2030,
+            getActiveBudgetYear(),
+            formData.tahun || getActiveBudgetYear(),
+            ...getYearlyFoldersRegistry().map(y => y.tahun)
+          ])
+        )
+          .sort((a, b) => a - b)
+          .map(yr => (
+            <option key={yr} value={yr}>
+              Tahun Anggaran {yr} (Folder Drive: EPML {yr})
+            </option>
+          ))}
+      </select>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
@@ -1351,12 +1577,18 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                 </label>
                 <select
                   value={formData.kategoriInisiatif || 'BI Driven'}
-                  onChange={e =>
-                    setFormData({
-                      ...formData,
-                      kategoriInisiatif: e.target.value as KategoriSumberBantuan
-                    })
-                  }
+                  onChange={e => {
+                    const nextKategori = e.target.value as KategoriSumberBantuan;
+                    const needsResetStatus =
+                      nextKategori === 'BI Driven' &&
+                      (formData.statusAsesmen === 'Menunggu Tindak Lanjut' ||
+                        formData.statusAsesmen === 'Ditolak');
+                    setFormData(prev => ({
+                      ...prev,
+                      kategoriInisiatif: nextKategori,
+                      ...(needsResetStatus ? { statusAsesmen: 'Asesmen' as StatusAsesmen } : {})
+                    }));
+                  }}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold"
                 >
                   <option value="BI Driven">BI Driven</option>
@@ -1369,14 +1601,26 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                   Status Asesmen *
                 </label>
                 <select
-                  value={formData.statusAsesmen}
+                  value={
+                    (formData.kategoriInisiatif || 'BI Driven') === 'BI Driven' &&
+                    (formData.statusAsesmen === 'Menunggu Tindak Lanjut' ||
+                      formData.statusAsesmen === 'Ditolak')
+                      ? 'Asesmen'
+                      : formData.statusAsesmen
+                  }
                   onChange={e => handleStatusAsesmenChange(e.target.value as StatusAsesmen)}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold"
                 >
                   <option value="Asesmen">Asesmen (Input Prognosa)</option>
-                  <option value="Menunggu Tindak Lanjut">Menunggu Tindak Lanjut (Input Prognosa)</option>
+                  {(formData.kategoriInisiatif || 'BI Driven') === 'Eksternal' && (
+                    <option value="Menunggu Tindak Lanjut">
+                      Menunggu Tindak Lanjut (Input Prognosa)
+                    </option>
+                  )}
                   <option value="Disetujui">Diterima / Disetujui (Input Vendor)</option>
-                  <option value="Ditolak">Ditolak</option>
+                  {(formData.kategoriInisiatif || 'BI Driven') === 'Eksternal' && (
+                    <option value="Ditolak">Ditolak</option>
+                  )}
                 </select>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
                   {isVendorMode
@@ -1419,6 +1663,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 />
               </div>
+
+              {tahunAnggaranField}
+
+              {isEksternalKategori &&
+                renderTanggalField('Tanggal Pencatatan (dd/mm/yyyy)', 'Pilih Tanggal Pencatatan')}
             </div>
           </div>
 
@@ -1559,47 +1808,49 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
 
             {/* Row 2: Jenis Barang (Multiple Choice) or Durasi Jasa */}
             {formData.bentukBantuan === 'Barang' ? (
-              <div className="p-4 bg-slate-50/80 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-100">
-                      Jenis Barang (Bisa Dipilih Lebih Dari 1 / Multiple Choice) *
-                    </label>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Pilih satu atau beberapa jenis barang bantuan. Setiap jenis barang akan memiliki kolom deskripsi spesifikasinya tersendiri.
-                    </p>
+              !isVendorMode && (
+                <div className="p-4 bg-slate-50/80 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-900 dark:text-slate-100">
+                        Jenis Barang (Bisa Dipilih Lebih Dari 1 / Multiple Choice) *
+                      </label>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pilih satu atau beberapa jenis barang bantuan. Pilihan otomatis terintegrasi ke daftar Input Prognosa Bantuan.
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 dark:bg-blue-900/60 text-blue-900 dark:text-blue-300">
+                      {selectedJenisBarang.length} Jenis Barang Dipilih
+                    </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 dark:bg-blue-900/60 text-blue-900 dark:text-blue-300">
-                    {selectedJenisBarang.length} Jenis Barang Dipilih
-                  </span>
-                </div>
 
-                {/* Multiple Choice Chips / Checkbox Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 pt-1">
-                  {JENIS_BARANG_OPTIONS.map(opt => {
-                    const isSelected = selectedJenisBarang.includes(opt);
-                    return (
-                      <button
-                        type="button"
-                        key={opt}
-                        onClick={() => handleToggleJenisBarang(opt)}
-                        className={`p-2.5 rounded-lg border text-left text-xs font-medium flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-900 text-white border-blue-900 shadow-xs'
-                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500'
-                        }`}
-                      >
-                        <span className="truncate">{opt}</span>
-                        {isSelected ? (
-                          <CheckSquare className="w-4 h-4 shrink-0 text-white" />
-                        ) : (
-                          <Square className="w-4 h-4 shrink-0 text-slate-300 dark:text-slate-600" />
-                        )}
-                      </button>
-                    );
-                  })}
+                  {/* Multiple Choice Chips / Checkbox Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 pt-1">
+                    {JENIS_BARANG_OPTIONS.map(opt => {
+                      const isSelected = selectedJenisBarang.includes(opt);
+                      return (
+                        <button
+                          type="button"
+                          key={opt}
+                          onClick={() => handleToggleJenisBarang(opt)}
+                          className={`p-2.5 rounded-lg border text-left text-xs font-medium flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-blue-900 text-white border-blue-900 shadow-xs'
+                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500'
+                          }`}
+                        >
+                          <span className="truncate">{opt}</span>
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 shrink-0 text-white" />
+                          ) : (
+                            <Square className="w-4 h-4 shrink-0 text-slate-300 dark:text-slate-600" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )
             ) : (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -1615,64 +1866,8 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
               </div>
             )}
 
-            {/* Row 3: Dedicated Description Field for EACH Selected Item Type */}
-            {formData.bentukBantuan === 'Barang' ? (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400" />
-                    <span>Kolom Deskripsi & Spesifikasi Tersendiri Per Jenis Barang ({selectedJenisBarang.length} Item)</span>
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    Wajib diisi untuk verifikasi teknis bantuan
-                  </span>
-                </div>
-
-                <div className="space-y-3">
-                  {selectedJenisBarang.map((jenis, idx) => {
-                    const itemSpec = spesifikasiList.find(s => s.jenisBarang === jenis) || {
-                      jenisBarang: jenis,
-                      deskripsi: ''
-                    };
-
-                    return (
-                      <div
-                        key={jenis}
-                        className="p-3.5 bg-slate-50/70 dark:bg-slate-800/50 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5 transition-all"
-                      >
-                        {/* Header Item */}
-                        <div className="flex items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-700/80">
-                          <span className="w-5 h-5 rounded-md bg-blue-900 text-white font-bold text-[10px] flex items-center justify-center">
-                            {idx + 1}
-                          </span>
-                          <span className="font-bold text-xs text-blue-950 dark:text-blue-300">
-                            {jenis}
-                          </span>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            (Deskripsi & Spesifikasi Teknis Bantuan)
-                          </span>
-                        </div>
-
-                        {/* Dedicated Textarea for this item */}
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Kolom Deskripsi & Spesifikasi Lengkap ({jenis}) {isVendorMode ? '*' : '(Opsional)'}
-                          </label>
-                          <textarea
-                            rows={2}
-                            required={isVendorMode}
-                            placeholder={`Tuliskan rincian spesifikasi untuk ${jenis}: merek, seri, tipe processor/RAM, spesifikasi mesin, kapasitas, dimensi atau nomor seri...`}
-                            value={itemSpec.deskripsi}
-                            onChange={e => handleUpdateSpesifikasi(jenis, e.target.value)}
-                            className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-800"
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
+            {/* Row 3: Jasa Description Field (for Barang, per-item details are entered directly in Input Prognosa Bantuan / Vendor) */}
+            {formData.bentukBantuan !== 'Barang' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Deskripsi Singkat Pelayanan Jasa *
@@ -1735,7 +1930,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                             <input
                               type="text"
                               required={formData.statusAsesmen !== 'Ditolak'}
-                              placeholder="Contoh: Laptop Core i5 / Mesin Roaster"
+                              placeholder=""
                               value={item.namaBarang}
                               onChange={e => handleUpdatePrognosaItem(iIdx, 'namaBarang', e.target.value)}
                               className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-600"
@@ -1999,7 +2194,7 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
                                   <input
                                     type="text"
                                     required
-                                    placeholder="Contoh: Laptop Core i5 / Mesin Roaster"
+                                    placeholder=""
                                     value={item.namaBarang}
                                     onChange={e => handleUpdateVendorItem(vIdx, iIdx, 'namaBarang', e.target.value)}
                                     className="w-full px-2 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-800"
@@ -2160,406 +2355,287 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             </div>
           </div>
 
-          {/* SECTION 4: PROGRESS 7 TAHAP, KONDISI FISIK & WAKTU */}
-          <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-400 pb-2 mb-3 border-b border-slate-100 dark:border-slate-800">
-              4. Tahap Distribusi & Pemantauan Fisik
-            </h4>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {isVendorMode && (
+            <>
+              {/* SECTION 4: PROGRESS 7 TAHAP, KONDISI FISIK & WAKTU */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Progres Tahapan Penyaluran *
-                </label>
-                <select
-                  value={formData.statusTahap}
-                  onChange={e => setFormData({ ...formData, statusTahap: e.target.value as StatusTahap })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
-                >
-                  {TAHAP_OPTIONS.map((thp, i) => (
-                    <option key={thp} value={thp}>
-                      {i + 1}. {thp}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-400 pb-2 mb-3 border-b border-slate-100 dark:border-slate-800">
+                  4. Tahap Distribusi & Pemantauan Fisik
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Progres Tahapan Penyaluran *
+                    </label>
+                    <select
+                      value={formData.statusTahap}
+                      onChange={e => setFormData({ ...formData, statusTahap: e.target.value as StatusTahap })}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
+                    >
+                      {TAHAP_OPTIONS.map((thp, i) => (
+                        <option key={thp} value={thp}>
+                          {i + 1}. {thp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-              {isVendorMode && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Status Pembayaran ke Vendor *
-                  </label>
-                  <select
-                    value={formData.statusPembayaranVendor || 'Belum Dibayar'}
-                    onChange={e =>
-                      setFormData({
-                        ...formData,
-                        statusPembayaranVendor: e.target.value as StatusPembayaranVendor
-                      })
-                    }
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
-                  >
-                    <option value="Belum Dibayar">Belum Dibayar (Masuk Prognosa / Biaya Awal)</option>
-                    <option value="Sudah Dibayar">Sudah Dibayar ke Vendor (Masuk Realisasi)</option>
-                  </select>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Nominal masuk ke Realisasi jika barang sudah diterima atau pembayaran vendor sudah terjadi.
-                  </p>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Status Kondisi Fisik Barang *
-                </label>
-                <select
-                  value={formData.statusKondisiFisik}
-                  onChange={e => setFormData({ ...formData, statusKondisiFisik: e.target.value as StatusKondisiFisik })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                >
-                  <option value="Baik & Lengkap">Baik & Lengkap</option>
-                  <option value="Perlu Perbaikan Ringan">Perlu Perbaikan Ringan</option>
-                  <option value="Rusak Ringan">Rusak Ringan</option>
-                  <option value="Rusak Berat">Rusak Berat</option>
-                  <option value="Kurang Jumlah">Kurang Jumlah</option>
-                  <option value="Belum Diterima / Tahap Asesmen">Belum Diterima / Tahap Asesmen</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tanggal Pencatatan (dd/mm/yyyy)
-                </label>
-                <div className="relative flex items-center">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={10}
-                    placeholder="dd/mm/yyyy"
-                    value={tanggalPencatatanInput}
-                    onChange={e => {
-                      const formatted = formatDdMmYyyyInput(e.target.value, tanggalPencatatanInput);
-                      setTanggalPencatatanInput(formatted);
-                      const iso = ddMmYyyyToIso(formatted);
-                      if (iso !== null) {
-                        setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
-                        setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Status Pembayaran ke Vendor *
+                    </label>
+                    <select
+                      value={formData.statusPembayaranVendor || 'Belum Dibayar'}
+                      onChange={e =>
+                        setFormData({
+                          ...formData,
+                          statusPembayaranVendor: e.target.value as StatusPembayaranVendor
+                        })
                       }
-                    }}
-                    className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
-                      dateFieldErrors.pencatatan
-                        ? 'border-red-500 focus:ring-red-500'
-                        : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
-                    }`}
-                  />
-                  <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
-                    <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium"
+                    >
+                      <option value="Belum Dibayar">Belum Dibayar (Masuk Prognosa / Biaya Awal)</option>
+                      <option value="Sudah Dibayar">Sudah Dibayar ke Vendor (Masuk Realisasi)</option>
+                    </select>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Nominal masuk ke Realisasi jika barang sudah diterima atau pembayaran vendor sudah terjadi.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Status Kondisi Fisik Barang *
+                    </label>
+                    <select
+                      value={formData.statusKondisiFisik}
+                      onChange={e => setFormData({ ...formData, statusKondisiFisik: e.target.value as StatusKondisiFisik })}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Baik & Lengkap">Baik & Lengkap</option>
+                      <option value="Perlu Perbaikan Ringan">Perlu Perbaikan Ringan</option>
+                      <option value="Rusak Ringan">Rusak Ringan</option>
+                      <option value="Rusak Berat">Rusak Berat</option>
+                      <option value="Kurang Jumlah">Kurang Jumlah</option>
+                      <option value="Belum Diterima / Tahap Asesmen">Belum Diterima / Tahap Asesmen</option>
+                    </select>
+                  </div>
+
+                  {tanggalSurveiField}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Tanggal Penyaluran (dd/mm/yyyy)
+                    </label>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={10}
+                        placeholder="dd/mm/yyyy"
+                        value={tanggalPenyaluranInput}
+                        onChange={e => {
+                          const formatted = formatDdMmYyyyInput(e.target.value, tanggalPenyaluranInput);
+                          setTanggalPenyaluranInput(formatted);
+                          const iso = ddMmYyyyToIso(formatted);
+                          if (iso !== null) {
+                            setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
+                            setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
+                          }
+                        }}
+                        className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
+                          dateFieldErrors.penyaluran
+                            ? 'border-red-500 focus:ring-red-500'
+                            : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
+                        }`}
+                      />
+                      <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
+                        <Calendar className="w-3.5 h-3.5 pointer-events-none" />
+                        <input
+                          type="date"
+                          aria-label="Pilih Tanggal Penyaluran"
+                          value={formData.tanggalPenyaluran || ''}
+                          onChange={e => {
+                            const iso = e.target.value;
+                            setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
+                            setTanggalPenyaluranInput(isoToDdMmYyyy(iso));
+                            setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                    {dateFieldErrors.penyaluran && (
+                      <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.penyaluran}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Jadwal Monitoring Bantuan
+                    </label>
                     <input
                       type="date"
-                      aria-label="Pilih Tanggal Pencatatan"
-                      value={formData.tanggalPencatatan || ''}
-                      onChange={e => {
-                        const iso = e.target.value;
-                        setFormData(prev => ({ ...prev, tanggalPencatatan: iso }));
-                        setTanggalPencatatanInput(isoToDdMmYyyy(iso));
-                        setDateFieldErrors(prev => ({ ...prev, pencatatan: undefined }));
-                      }}
-                      className="absolute inset-0 opacity-0 cursor-pointer"
+                      value={formData.tanggalJadwalMonitoring || ''}
+                      onChange={e => setFormData({ ...formData, tanggalJadwalMonitoring: e.target.value })}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Triwulan Penyaluran
+                    </label>
+                    <select
+                      value={formData.triwulan || ''}
+                      onChange={e => setFormData({ ...formData, triwulan: e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '' })}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">-- Pilih Triwulan --</option>
+                      <option value="Q1">Triwulan I (Q1)</option>
+                      <option value="Q2">Triwulan II (Q2)</option>
+                      <option value="Q3">Triwulan III (Q3)</option>
+                      <option value="Q4">Triwulan IV (Q4)</option>
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Catatan Kondisi Fisik Lapangan
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Catatan hasil pengecekan kelengkapan, nomor seri barang, atau laporan kendala..."
+                      value={formData.catatanKondisiFisik || ''}
+                      onChange={e => setFormData({ ...formData, catatanKondisiFisik: e.target.value })}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                     />
                   </div>
                 </div>
-                {dateFieldErrors.pencatatan && (
-                  <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.pencatatan}</p>
-                )}
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Tanggal Penyaluran (dd/mm/yyyy)
-                </label>
-                <div className="relative flex items-center">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={10}
-                    placeholder="dd/mm/yyyy"
-                    value={tanggalPenyaluranInput}
-                    onChange={e => {
-                      const formatted = formatDdMmYyyyInput(e.target.value, tanggalPenyaluranInput);
-                      setTanggalPenyaluranInput(formatted);
-                      const iso = ddMmYyyyToIso(formatted);
-                      if (iso !== null) {
-                        setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
-                        setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
+              {/* SECTION 5: UPLOAD FOTO & DOKUMENTASI KE GOOGLE DRIVE (EPML TAHUN -> NAMA PENERIMA) */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-2 border-b border-slate-100 dark:border-slate-800 gap-1">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-400 flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>5. Upload Foto & Arsip Dokumentasi ke Google Drive</span>
+                  </h4>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Maksimal 7 foto per tahapan &bull; Otomatis tersimpan di Google Drive
+                  </span>
+                </div>
+
+                {/* Google Drive Auto-Folder Hierarchy Info Banner */}
+                <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-900 text-white">
+                        <FolderOpen className="w-3 h-3 text-amber-300" />
+                        <span>Struktur Folder Otomatis Google Drive</span>
+                      </span>
+                      <span className="text-xs font-mono font-bold text-blue-950 dark:text-blue-200 bg-white dark:bg-slate-900 px-2.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-800">
+                        EPML {formData.tahun || new Date().getFullYear()} /{' '}
+                        {formData.namaPenerima?.trim() || '[Nama Penerima Bantuan]'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Saat menyimpan data penerima, sistem langsung membuat folder tahun input{' '}
+                      <strong>&ldquo;EPML {formData.tahun || new Date().getFullYear()}&rdquo;</strong> dan subfolder{' '}
+                      <strong>&ldquo;{formData.namaPenerima?.trim() || 'Nama Penerima Bantuan'}&rdquo;</strong> di Google Drive, lalu mengunggah seluruh foto lokasi, bukti penyerahan, BAST, dan monitoring ke folder tersebut.{' '}
+                      <strong className="text-emerald-700 dark:text-emerald-400">
+                        Apabila data penerima dihapus di menu Pencatatan, arsip foto di Google Drive tetap aman dan tidak dihapus.
+                      </strong>
+                    </p>
+                    {formData.driveRecipientFolderUrl && (
+                      <a
+                        href={formData.driveRecipientFolderUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline pt-0.5"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>
+                          Buka Folder Khusus Penerima Ini ({formData.driveYearFolderName || `EPML ${formData.tahun}`} / {formData.driveRecipientFolderName || formData.namaPenerima})
+                        </span>
+                      </a>
+                    )}
+                  </div>
+
+                  <div className="shrink-0">
+                    <GoogleDriveConnectButton
+                      folderUrl={formData.driveRecipientFolderUrl || DRIVE_PHOTO_ARCHIVE_ROOT_URL}
+                      folderLabel={
+                        formData.driveRecipientFolderUrl
+                          ? 'Folder Drive Penerima'
+                          : 'Folder Induk Arsip Foto'
                       }
-                    }}
-                    className={`w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 ${
-                      dateFieldErrors.penyaluran
-                        ? 'border-red-500 focus:ring-red-500'
-                        : 'border-slate-200 dark:border-slate-700 focus:ring-blue-800'
-                    }`}
-                  />
-                  <div className="absolute right-2 flex items-center justify-center w-6 h-6 text-slate-400 hover:text-blue-800 dark:hover:text-blue-300">
-                    <Calendar className="w-3.5 h-3.5 pointer-events-none" />
-                    <input
-                      type="date"
-                      aria-label="Pilih Tanggal Penyaluran"
-                      value={formData.tanggalPenyaluran || ''}
-                      onChange={e => {
-                        const iso = e.target.value;
-                        setFormData(prev => ({ ...prev, tanggalPenyaluran: iso }));
-                        setTanggalPenyaluranInput(isoToDdMmYyyy(iso));
-                        setDateFieldErrors(prev => ({ ...prev, penyaluran: undefined }));
-                      }}
-                      className="absolute inset-0 opacity-0 cursor-pointer"
                     />
                   </div>
                 </div>
-                {dateFieldErrors.penyaluran && (
-                  <p className="text-[10px] text-red-600 dark:text-red-400 mt-1">{dateFieldErrors.penyaluran}</p>
+
+                {driveSyncStatus && (
+                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2 animate-in fade-in">
+                    <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                    <span>{driveSyncStatus}</span>
+                  </div>
                 )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Jadwal Monitoring Bantuan
-                </label>
-                <input
-                  type="date"
-                  value={formData.tanggalJadwalMonitoring || ''}
-                  onChange={e => setFormData({ ...formData, tanggalJadwalMonitoring: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Triwulan Penyaluran
-                </label>
-                <select
-                  value={formData.triwulan || ''}
-                  onChange={e => setFormData({ ...formData, triwulan: e.target.value as 'Q1' | 'Q2' | 'Q3' | 'Q4' | '' })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                >
-                  <option value="">-- Pilih Triwulan --</option>
-                  <option value="Q1">Triwulan I (Q1)</option>
-                  <option value="Q2">Triwulan II (Q2)</option>
-                  <option value="Q3">Triwulan III (Q3)</option>
-                  <option value="Q4">Triwulan IV (Q4)</option>
-                </select>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Tahun Anggaran (Otomatis Buat Folder Drive)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const nextYr = (formData.tahun || getActiveBudgetYear()) + 1;
-                      setActiveBudgetYear(nextYr);
-                      const updatedId =
-                        !initialItem && formData.id
-                          ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${nextYr}-`)
-                          : formData.id;
-                      setFormData(prev => ({
-                        ...prev,
-                        tahun: nextYr,
-                        id: updatedId
-                      }));
-                      const token = await getAccessToken();
-                      if (token) {
-                        ensureYearlyArchiveFoldersForYear(nextYr, token).catch(() => {});
-                      }
+                
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <MultiPhotoUploader
+                    label="Foto Lokasi / Penerima"
+                    subtitle="Survei lokasi, kondisi fisik & serah dokumen"
+                    photos={fotoPenerimaList}
+                    onChange={setFotoPenerimaList}
+                    onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Lokasi / Penerima' })}
+                    maxPhotos={7}
+                    storageContext={{
+                      bantuanId: formData.id || 'DRAFT',
+                      kategoriMedia: 'FOTO_PENERIMA'
                     }}
-                    className="text-[10px] font-bold text-blue-900 dark:text-blue-300 hover:underline cursor-pointer"
-                    title="Tambah / beralih ke tahun anggaran berikutnya & buat folder otomatis"
-                  >
-                    + Tahun Berikutnya
-                  </button>
+                  />
+
+                  <MultiPhotoUploader
+                    label="Bukti Penyaluran Vendor"
+                    subtitle="Armada pengiriman, packing & serah rekanan"
+                    photos={buktiPenyaluranVendorList}
+                    onChange={setBuktiPenyaluranVendorList}
+                    onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Penyaluran Vendor' })}
+                    maxPhotos={7}
+                    storageContext={{
+                      bantuanId: formData.id || 'DRAFT',
+                      kategoriMedia: 'BUKTI_PENYALURAN_VENDOR'
+                    }}
+                  />
+
+                  <MultiPhotoUploader
+                    label="Bukti Serah Terima (BAST)"
+                    subtitle="Tanda tangan BAST & serah terima fisik"
+                    photos={buktiSerahTerimaBastList}
+                    onChange={setBuktiSerahTerimaBastList}
+                    onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Serah Terima (BAST)' })}
+                    maxPhotos={7}
+                    storageContext={{
+                      bantuanId: formData.id || 'DRAFT',
+                      kategoriMedia: 'BUKTI_SERAH_TERIMA_BAST'
+                    }}
+                  />
+
+                  <MultiPhotoUploader
+                    label="Foto Monitoring Lapangan"
+                    subtitle="Evaluasi pemanfaatan & operasional barang"
+                    photos={fotoMonitoringList}
+                    onChange={setFotoMonitoringList}
+                    onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Monitoring Lapangan' })}
+                    maxPhotos={7}
+                    storageContext={{
+                      bantuanId: formData.id || 'DRAFT',
+                      kategoriMedia: 'FOTO_MONITORING'
+                    }}
+                  />
                 </div>
-                <select
-                  value={formData.tahun || getActiveBudgetYear()}
-                  onChange={async e => {
-                    const selectedYr = parseInt(e.target.value, 10) || getActiveBudgetYear();
-                    setActiveBudgetYear(selectedYr);
-                    const updatedId =
-                      !initialItem && formData.id
-                        ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${selectedYr}-`)
-                        : formData.id;
-                    setFormData(prev => ({
-                      ...prev,
-                      tahun: selectedYr,
-                      id: updatedId
-                    }));
-                    const token = await getAccessToken();
-                    if (token) {
-                      ensureYearlyArchiveFoldersForYear(selectedYr, token).catch(() => {});
-                    }
-                  }}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold"
-                >
-                  {Array.from(
-                    new Set([
-                      2024,
-                      2025,
-                      2026,
-                      2027,
-                      2028,
-                      2029,
-                      2030,
-                      getActiveBudgetYear(),
-                      formData.tahun || getActiveBudgetYear(),
-                      ...getYearlyFoldersRegistry().map(y => y.tahun)
-                    ])
-                  )
-                    .sort((a, b) => a - b)
-                    .map(yr => (
-                      <option key={yr} value={yr}>
-                        Tahun Anggaran {yr} (Folder Drive: EPML {yr})
-                      </option>
-                    ))}
-                </select>
               </div>
-
-              <div className="md:col-span-3">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Catatan Kondisi Fisik Lapangan
-                </label>
-                <input
-                  type="text"
-                  placeholder="Catatan hasil pengecekan kelengkapan, nomor seri barang, atau laporan kendala..."
-                  value={formData.catatanKondisiFisik || ''}
-                  onChange={e => setFormData({ ...formData, catatanKondisiFisik: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* SECTION 5: UPLOAD FOTO & DOKUMENTASI KE GOOGLE DRIVE (EPML TAHUN -> NAMA PENERIMA) */}
-          <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-2 border-b border-slate-100 dark:border-slate-800 gap-1">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-blue-900 dark:text-blue-400 flex items-center gap-1.5">
-                <Upload className="w-3.5 h-3.5" />
-                <span>5. Upload Foto & Arsip Dokumentasi ke Google Drive</span>
-              </h4>
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Maksimal 7 foto per tahapan &bull; Otomatis tersimpan di Google Drive
-              </span>
-            </div>
-
-            {/* Google Drive Auto-Folder Hierarchy Info Banner */}
-            <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-900 text-white">
-                    <FolderOpen className="w-3 h-3 text-amber-300" />
-                    <span>Struktur Folder Otomatis Google Drive</span>
-                  </span>
-                  <span className="text-xs font-mono font-bold text-blue-950 dark:text-blue-200 bg-white dark:bg-slate-900 px-2.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-800">
-                    EPML {formData.tahun || new Date().getFullYear()} /{' '}
-                    {formData.namaPenerima?.trim() || '[Nama Penerima Bantuan]'}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Saat menyimpan data penerima, sistem langsung membuat folder tahun input{' '}
-                  <strong>&ldquo;EPML {formData.tahun || new Date().getFullYear()}&rdquo;</strong> dan subfolder{' '}
-                  <strong>&ldquo;{formData.namaPenerima?.trim() || 'Nama Penerima Bantuan'}&rdquo;</strong> di Google Drive, lalu mengunggah seluruh foto lokasi, bukti penyerahan, BAST, dan monitoring ke folder tersebut.{' '}
-                  <strong className="text-emerald-700 dark:text-emerald-400">
-                    Apabila data penerima dihapus di menu Pencatatan, arsip foto di Google Drive tetap aman dan tidak dihapus.
-                  </strong>
-                </p>
-                {formData.driveRecipientFolderUrl && (
-                  <a
-                    href={formData.driveRecipientFolderUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline pt-0.5"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    <span>
-                      Buka Folder Khusus Penerima Ini ({formData.driveYearFolderName || `EPML ${formData.tahun}`} / {formData.driveRecipientFolderName || formData.namaPenerima})
-                    </span>
-                  </a>
-                )}
-              </div>
-
-              <div className="shrink-0">
-                <GoogleDriveConnectButton
-                  folderUrl={formData.driveRecipientFolderUrl || DRIVE_PHOTO_ARCHIVE_ROOT_URL}
-                  folderLabel={
-                    formData.driveRecipientFolderUrl
-                      ? 'Folder Drive Penerima'
-                      : 'Folder Induk Arsip Foto'
-                  }
-                />
-              </div>
-            </div>
-
-            {driveSyncStatus && (
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2 animate-in fade-in">
-                <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
-                <span>{driveSyncStatus}</span>
-              </div>
-            )}
-            
-            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isVendorMode ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
-              <MultiPhotoUploader
-                label="Foto Lokasi / Penerima"
-                subtitle="Survei lokasi, kondisi fisik & serah dokumen"
-                photos={fotoPenerimaList}
-                onChange={setFotoPenerimaList}
-                onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Lokasi / Penerima' })}
-                maxPhotos={7}
-                storageContext={{
-                  bantuanId: formData.id || 'DRAFT',
-                  kategoriMedia: 'FOTO_PENERIMA'
-                }}
-              />
-
-              {isVendorMode && (
-                <MultiPhotoUploader
-                  label="Bukti Penyaluran Vendor"
-                  subtitle="Armada pengiriman, packing & serah rekanan"
-                  photos={buktiPenyaluranVendorList}
-                  onChange={setBuktiPenyaluranVendorList}
-                  onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Penyaluran Vendor' })}
-                  maxPhotos={7}
-                  storageContext={{
-                    bantuanId: formData.id || 'DRAFT',
-                    kategoriMedia: 'BUKTI_PENYALURAN_VENDOR'
-                  }}
-                />
-              )}
-
-              <MultiPhotoUploader
-                label="Bukti Serah Terima (BAST)"
-                subtitle="Tanda tangan BAST & serah terima fisik"
-                photos={buktiSerahTerimaBastList}
-                onChange={setBuktiSerahTerimaBastList}
-                onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Bukti Serah Terima (BAST)' })}
-                maxPhotos={7}
-                storageContext={{
-                  bantuanId: formData.id || 'DRAFT',
-                  kategoriMedia: 'BUKTI_SERAH_TERIMA_BAST'
-                }}
-              />
-
-              <MultiPhotoUploader
-                label="Foto Monitoring Lapangan"
-                subtitle="Evaluasi pemanfaatan & operasional barang"
-                photos={fotoMonitoringList}
-                onChange={setFotoMonitoringList}
-                onEnlarge={(url, cap) => setLightboxState({ isOpen: true, url, caption: cap || 'Foto Monitoring Lapangan' })}
-                maxPhotos={7}
-                storageContext={{
-                  bantuanId: formData.id || 'DRAFT',
-                  kategoriMedia: 'FOTO_MONITORING'
-                }}
-              />
-            </div>
-          </div>
+            </>
+          )}
 
           {/* Section 6: Auto-Generated QR Sticker Preview */}
           <div className="space-y-3 pt-2">
