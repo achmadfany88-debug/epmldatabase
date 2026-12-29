@@ -242,7 +242,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {/* Hero Content */}
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20 w-full">
+        <div className="relative z-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-20 w-full">
           <div className="max-w-3xl space-y-6">
             {/* Kicker */}
             <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-blue-300">
@@ -327,8 +327,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         )}
       </section>
 
-      {/* SECTION: 4-COLUMN KPI ROW WITH ANNUAL & QUARTERLY FILTER */}
-      <section className="relative z-20 mt-8 sm:mt-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      {/* SECTION: 5-COLUMN KPI ROW WITH ANNUAL & QUARTERLY FILTER */}
+      <section className="relative z-20 mt-8 sm:mt-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
         {/* KPI Period Filter Bar */}
         <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-md mb-4">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
@@ -404,91 +404,91 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {/* 5 Cards Grid: Prognosa, Realisasi, Lembaga Penerima, Cakupan Wilayah, Progres Distribusi */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
           {/* Card 1: Prognosa Bantuan (Biaya Awal / Data Kotor Sebelum Realisasi) */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
-              <TrendingUp className="w-6 h-6" />
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Prognosa Bantuan</p>
-              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Prognosa Bantuan</p>
+              <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums leading-snug whitespace-nowrap">
                 Rp {(totalPrognosa / 1000000000).toFixed(2)} M
               </p>
               <p className="text-[11px] text-slate-400 tabular-nums truncate" title={`Biaya awal terinput: Rp ${totalPrognosa.toLocaleString('id-ID')}`}>
                 Total Rp {totalPrognosa.toLocaleString('id-ID')}
               </p>
-              <p className="text-[10px] text-sky-700 dark:text-sky-400 font-medium mt-0.5">
+              <p className="text-[10px] text-sky-700 dark:text-sky-400 font-medium mt-0.5 truncate">
                 Data awal ({budgetSummary.jumlahPrognosa} usulan)
               </p>
             </div>
           </div>
 
           {/* Card 2: Realisasi Bantuan (Hanya Barang Diterima / Pembayaran Vendor Terjadi) */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 flex items-center justify-center shrink-0">
-              <Package className="w-6 h-6" />
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 flex items-center justify-center shrink-0">
+              <Package className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Realisasi Bantuan</p>
-              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Realisasi Bantuan</p>
+              <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums leading-snug whitespace-nowrap">
                 Rp {(totalRealisasi / 1000000000).toFixed(2)} M
               </p>
               <p className="text-[11px] text-slate-400 tabular-nums truncate" title={`Realisasi diterima / dibayar vendor: Rp ${totalRealisasi.toLocaleString('id-ID')}`}>
                 Total Rp {totalRealisasi.toLocaleString('id-ID')}
               </p>
-              <p className="text-[10px] text-blue-800 dark:text-blue-300 font-medium mt-0.5">
+              <p className="text-[10px] text-blue-800 dark:text-blue-300 font-medium mt-0.5 truncate">
                 {jumlahTerealisasi} diterima / dibayar vendor
               </p>
             </div>
           </div>
 
-          {/* Card 2: Lembaga Penerima */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-400 flex items-center justify-center shrink-0">
-              <Users className="w-6 h-6" />
+          {/* Card 3: Lembaga Penerima */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Lembaga Penerima</p>
-              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                {totalPenerima} Lembaga / Kelompok
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Lembaga Penerima</p>
+              <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums leading-snug">
+                {totalPenerima} Lembaga
               </p>
-              <p className="text-[11px] text-slate-400">Terverifikasi di Jatim</p>
+              <p className="text-[11px] text-slate-400 truncate">Kelompok / Yayasan di Jatim</p>
             </div>
           </div>
 
-          {/* Card 3: Cakupan Wilayah Kerja KPwBI Jatim */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-400 flex items-center justify-center shrink-0">
-              <MapPin className="w-6 h-6" />
+          {/* Card 4: Cakupan Wilayah Kerja KPwBI Jatim */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Cakupan Wilayah</p>
-              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                13 Wilayah Kerja
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Cakupan Wilayah</p>
+              <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums leading-snug">
+                13 Wilayah
               </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">Yurisdiksi KPw BI Prov. Jatim</p>
+              <p className="text-[11px] text-slate-400 truncate">Yurisdiksi KPw BI Prov. Jatim</p>
             </div>
           </div>
 
-          {/* Card 4: Progres Distribusi */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-            <div className="w-12 h-12 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-400 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-6 h-6" />
+          {/* Card 5: Progres Distribusi */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3.5 min-w-0 sm:col-span-2 lg:col-span-1">
+            <div className="w-11 h-11 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Progres Distribusi</p>
-              <p className="text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium truncate">Progres Distribusi</p>
+              <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 tabular-nums leading-snug whitespace-nowrap">
                 {persentaseSelesai}% Selesai
               </p>
-              <p className="text-[11px] text-slate-400 tabular-nums">{selesaiDiterima} Penerima Telah Menerima</p>
+              <p className="text-[11px] text-slate-400 tabular-nums truncate">{selesaiDiterima} Penerima Telah Menerima</p>
             </div>
           </div>
         </div>
       </section>
 
       {/* SECTION 2: MAP VISUALIZATION 3D (Interactive Clickable Regency/City & Bantuan Markers) */}
-      <section id="map" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
+      <section id="map" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
         <MapVisualization
           bantuanList={bantuanList}
           selectedKabupaten={selectedMapKab}
@@ -501,7 +501,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* SECTION 3: MAKSUD DAN TUJUAN EPML (Direct institutional reference) */}
-      <section id="about" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
+      <section id="about" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
         <div className="space-y-6">
           <div className="text-center">
             <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
@@ -543,7 +543,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* SECTION 4: ARTIKEL & DOKUMENTASI KEGIATAN DENGAN FITUR SLIDE (MAX 10, AUTO-LOOPING) */}
-      <section id="artikel" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
+      <section id="artikel" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-800 dark:text-blue-400">

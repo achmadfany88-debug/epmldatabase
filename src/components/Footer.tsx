@@ -25,7 +25,7 @@ export const Footer: React.FC<FooterProps> = ({
   const { isInstalled } = usePWAInstall();
   return (
     <footer className="bg-slate-900 text-slate-200 border-t border-slate-800 transition-colors">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Column 1: Institutional Identity */}
           <div className="lg:col-span-7 space-y-4">

@@ -3,11 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { WILAYAH_JAWA_TIMUR } from '../../data/initialData';
 import { StorageService } from '../../services/storageService';
 import { bantuanRepository } from '../../services/repositories';
 import { isSupabaseConfigured } from '../../utils/supabase';
+import {
+  allocateUniqueSequentialIdForYear,
+  buildExistingIdSet,
+  isYearOnlyIdInput
+} from '../../utils/bantuanIdGenerator';
 import {
   BantuanItem,
   BentukBantuan,
@@ -112,42 +117,65 @@ interface ParsedRowValidation {
   isValid: boolean;
   isDuplicateInDb: boolean;
   isDuplicateInFile: boolean;
+  idSource: 'auto-year' | 'auto-empty' | 'explicit';
+  autoIdNote?: string;
   errors: string[];
   warnings: string[];
 }
 
-// Helper to parse a single CSV line respecting double quotes
-function parseCsvLine(line: string, delimiter: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
+const EXCEL_TEMPLATE_HEADERS: string[] = [
+  'ID Bantuan (Isi Tahun)',
+  'Nama Penerima',
+  'PIC Asesmen Bantuan',
+  'Status Asesmen',
+  'Alamat',
+  'Kabupaten / Kota',
+  'No. HP',
+  'Kategori Lembaga',
+  'Kategori Bantuan (EPML)',
+  'Bentuk Bantuan',
+  'Jenis Barang',
+  'Detail Bantuan',
+  'QTY',
+  'Satuan',
+  'Harga Satuan (Rp)',
+  'Nominal Total Bantuan (Rp)',
+  'Status Penyaluran (Tahap)',
+  'Status Kondisi Fisik',
+  'Tanggal Penyaluran',
+  'Vendor Penyedia',
+  'Triwulan',
+  'Tahun'
+];
 
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    const nextChar = line[i + 1];
-
-    if (char === '"') {
-      if (inQuotes && nextChar === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
+function cellToString(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '';
+    return String(value);
   }
-  result.push(current.trim());
-  return result;
+  return String(value).trim();
 }
 
-function detectDelimiter(headerLine: string): string {
-  const semicolonCount = (headerLine.match(/;/g) || []).length;
-  const commaCount = (headerLine.match(/,/g) || []).length;
-  return semicolonCount >= commaCount && semicolonCount > 0 ? ';' : ',';
+function parseExcelDateCell(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'number' && Number.isFinite(value) && value > 20000 && value < 80000) {
+    // Convert Excel serial date (1900 epoch) to YYYY-MM-DD without bundling XLSX synchronously
+    const utcMs = Math.round((value - 25569) * 86400 * 1000);
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  const str = cellToString(value);
+  if (!str) return '';
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  const idMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (idMatch) {
+    return `${idMatch[3]}-${idMatch[2].padStart(2, '0')}-${idMatch[1].padStart(2, '0')}`;
+  }
+  return str;
 }
 
 function normalizeHeaderKey(header: string): string {
@@ -220,39 +248,92 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
   const [showSchemaGuide, setShowSchemaGuide] = useState<boolean>(false);
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [parseError, setParseError] = useState<string>('');
+  const [isSimulationLoaded, setIsSimulationLoaded] = useState<boolean>(false);
+
+  const handleClearPreview = useCallback(() => {
+    setParsedRows([]);
+    setFileName('');
+    setParseError('');
+    setPreviewFilter('ALL');
+    setIsSimulationLoaded(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }, []);
+
+  const handleCloseModal = useCallback(() => {
+    handleClearPreview();
+    setShowSchemaGuide(false);
+    onClose();
+  }, [handleClearPreview, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      handleClearPreview();
+      setShowSchemaGuide(false);
+    }
+  }, [isOpen, handleClearPreview]);
 
   const existingIdsSet = useMemo(() => {
     return new Set(existingBantuanList.map(b => b.id.toLowerCase()));
   }, [existingBantuanList]);
 
-  const validateAndBuildRows = (csvContent: string, sourceFileName: string) => {
+  const validateAndBuildRows = (matrix: unknown[][], sourceFileName: string) => {
     setParseError('');
-    const lines = csvContent
-      .replace(/\r\n/g, '\n')
-      .replace(/\r/g, '\n')
-      .split('\n')
-      .filter(l => l.trim().length > 0 && !l.trim().startsWith('#'));
+    const nonEmptyRows = matrix.filter(row => {
+      if (!Array.isArray(row)) return false;
+      const firstCell = cellToString(row[0]);
+      if (firstCell.startsWith('#')) return false;
+      return row.some(cell => cellToString(cell).length > 0);
+    });
 
-    if (lines.length < 2) {
-      setParseError('File CSV kosong atau tidak memiliki baris data di bawah baris judul (header).');
+    if (nonEmptyRows.length < 2) {
+      setParseError('File Excel (.xlsx) kosong atau tidak memiliki baris data di bawah baris judul (header).');
       setParsedRows([]);
       return;
     }
 
-    const delimiter = detectDelimiter(lines[0]);
-    const rawHeaders = parseCsvLine(lines[0], delimiter);
+    const rawHeaders = nonEmptyRows[0].map(cellToString);
     const normalizedHeaders = rawHeaders.map(normalizeHeaderKey);
 
-    const seenIdsInFile = new Set<string>();
+    const seenExplicitIdsInFile = new Set<string>();
+    const allocatedIds = buildExistingIdSet(existingBantuanList.map(b => b.id));
+    const currentYear = new Date().getFullYear();
+
+    // Pre-scan explicit (non-year-only) IDs so auto-generated IDs never collide with later rows
+    for (let i = 1; i < nonEmptyRows.length; i++) {
+      const preRow = nonEmptyRows[i].map(cellToString);
+      const preMap: Record<string, string> = {};
+      normalizedHeaders.forEach((hKey, colIdx) => {
+        if (!hKey) return;
+        preMap[hKey] = (preRow[colIdx] ?? '').replace(/^"|"$/g, '').trim();
+      });
+      const preRawId =
+        preMap['idbantuanisitahun'] ||
+        preMap['idbantuantahun'] ||
+        preMap['idbantuan'] ||
+        preMap['id'] ||
+        preMap['kodebantuan'] ||
+        preMap['kode'] ||
+        '';
+      if (preRawId && !isYearOnlyIdInput(preRawId)) {
+        allocatedIds.add(preRawId.toLowerCase());
+      }
+    }
+
     const results: ParsedRowValidation[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      const values = parseCsvLine(lines[i], delimiter);
-      if (values.every(v => !v.trim())) continue;
+    for (let i = 1; i < nonEmptyRows.length; i++) {
+      const rawRow = nonEmptyRows[i];
+      const values = rawRow.map(cellToString);
+      if (values.every(v => !v)) continue;
 
       const rowMap: Record<string, string> = {};
+      const rawValueMap: Record<string, unknown> = {};
       normalizedHeaders.forEach((hKey, colIdx) => {
+        if (!hKey) return;
         rowMap[hKey] = (values[colIdx] ?? '').replace(/^"|"$/g, '').trim();
+        rawValueMap[hKey] = rawRow[colIdx];
       });
 
       const getField = (...keys: string[]): string => {
@@ -265,26 +346,72 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         return '';
       };
 
+      const getRawCell = (...keys: string[]): unknown => {
+        for (const k of keys) {
+          const norm = normalizeHeaderKey(k);
+          if (rawValueMap[norm] !== undefined && rawValueMap[norm] !== '') {
+            return rawValueMap[norm];
+          }
+        }
+        return '';
+      };
+
       const errors: string[] = [];
       const warnings: string[] = [];
 
-      // 1. ID Bantuan (Optional in CSV -> auto-generated if empty, or validated if provided)
-      const rawId = getField('idbantuan', 'id', 'kodebantuan', 'kode');
-      const currentYear = new Date().getFullYear();
-      const generatedId = `EPML-JTM-${currentYear}-${String(existingBantuanList.length + i).padStart(3, '0')}`;
-      const id = rawId || generatedId;
+      // 1. Resolve Tahun & ID Bantuan (supports year-only e.g. "2024", empty, or full existing ID for upsert)
+      const rawId = getField('idbantuanisitahun', 'idbantuantahun', 'idbantuan', 'id', 'kodebantuan', 'kode');
+      const rawTahunField = getField('tahun', 'tahunpenyaluran');
+      const idIsYearOnly = isYearOnlyIdInput(rawId);
+      const idYearCandidate = idIsYearOnly ? Number(rawId) : NaN;
+      const isValidIdYear = idIsYearOnly && idYearCandidate >= 2015 && idYearCandidate <= 2035;
+
+      const parsedTahunField = rawTahunField ? Number(rawTahunField) : NaN;
+      const isValidTahunField = !isNaN(parsedTahunField) && parsedTahunField >= 2015 && parsedTahunField <= 2035;
+
+      const effectiveYear = isValidTahunField
+        ? Math.trunc(parsedTahunField)
+        : isValidIdYear
+          ? Math.trunc(idYearCandidate)
+          : currentYear;
+
+      if (idIsYearOnly && !isValidIdYear) {
+        errors.push(`Tahun pada kolom "ID Bantuan (Isi Tahun)" (${rawId}) tidak valid (gunakan tahun 4 digit antara 2015 - 2035).`);
+      }
+
+      if (isValidIdYear && isValidTahunField && Math.trunc(idYearCandidate) !== Math.trunc(parsedTahunField)) {
+        warnings.push(
+          `Tahun pada kolom ID (${Math.trunc(idYearCandidate)}) berbeda dengan kolom Tahun (${Math.trunc(parsedTahunField)}). ID dibuat mengikuti tahun penerima ${effectiveYear}.`
+        );
+      }
+
+      let id = '';
+      let idSource: 'auto-year' | 'auto-empty' | 'explicit' = 'explicit';
+      let autoIdNote: string | undefined;
+
       if (!rawId) {
-        warnings.push(`ID Bantuan kosong, otomatis dibuat: ${generatedId}`);
+        id = allocateUniqueSequentialIdForYear(effectiveYear, allocatedIds);
+        idSource = 'auto-empty';
+        autoIdNote = `ID otomatis dibuat mengikuti tahun penerima ${effectiveYear}: ${id}`;
+      } else if (idIsYearOnly) {
+        id = allocateUniqueSequentialIdForYear(effectiveYear, allocatedIds);
+        idSource = 'auto-year';
+        autoIdNote = `ID otomatis dari tahun ${effectiveYear}: ${id} (selaras & bebas duplikat)`;
+      } else {
+        id = rawId;
+        idSource = 'explicit';
       }
 
       const idLower = id.toLowerCase();
-      const isDuplicateInFile = seenIdsInFile.has(idLower);
+      const isDuplicateInFile = idSource === 'explicit' && seenExplicitIdsInFile.has(idLower);
       if (isDuplicateInFile) {
-        errors.push(`Duplikasi ID "${id}" ditemukan lebih dari satu kali di dalam file CSV yang sama.`);
+        errors.push(`Duplikasi ID "${id}" ditemukan lebih dari satu kali di dalam file Excel (.xlsx) yang sama.`);
       }
-      seenIdsInFile.add(idLower);
+      if (idSource === 'explicit') {
+        seenExplicitIdsInFile.add(idLower);
+      }
 
-      const isDuplicateInDb = existingIdsSet.has(idLower);
+      const isDuplicateInDb = idSource === 'explicit' && existingIdsSet.has(idLower);
       if (isDuplicateInDb) {
         warnings.push(`ID "${id}" sudah terdaftar di sistem (${duplicateMode === 'upsert' ? 'akan diperbarui' : 'akan dilewati'}).`);
       }
@@ -409,7 +536,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         errors.push(`Kode Triwulan "${rawTriwulan}" tidak valid. Gunakan: Q1, Q2, Q3, atau Q4.`);
       }
 
-      const rawTahun = getField('tahun', 'tahunpenyaluran') || String(currentYear);
+      const rawTahun = rawTahunField || String(effectiveYear);
       const tahunNum = Number(rawTahun);
       if (isNaN(tahunNum) || tahunNum < 2015 || tahunNum > 2035) {
         errors.push(`Kolom "Tahun" (${rawTahun}) tidak valid (gunakan tahun 4 digit antara 2015 - 2035).`);
@@ -420,8 +547,12 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
       const alamat = getField('alamat', 'alamatlengkap') || (resolvedWilayah ? `Wilayah ${resolvedWilayah.matchedName}, Jawa Timur` : '-');
       const noHp = getField('nohp', 'telepon', 'kontak') || '081200000000';
       const vendorPenyedia = getField('vendorpenyedia', 'vendor', 'namavendor') || 'PT Mitra Pengadaan Jatim';
-      const tanggalPenyaluran = getField('tanggalpenyaluran', 'tanggal') || new Date().toISOString().slice(0, 10);
-      const tanggalJadwalMonitoring = getField('tanggaljadwalmonitoring', 'jadwalmonitoring') || '';
+      const tanggalPenyaluran =
+        parseExcelDateCell(getRawCell('tanggalpenyaluran', 'tanggal')) ||
+        new Date().toISOString().slice(0, 10);
+      const tanggalJadwalMonitoring = parseExcelDateCell(
+        getRawCell('tanggaljadwalmonitoring', 'jadwalmonitoring')
+      );
 
       const rawLat = getField('latitude', 'lat');
       const rawLng = getField('longitude', 'lng', 'long');
@@ -475,6 +606,8 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         isValid: errors.length === 0,
         isDuplicateInDb,
         isDuplicateInFile,
+        idSource,
+        autoIdNote,
         errors,
         warnings
       });
@@ -489,48 +622,92 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setParseError('Format file tidak sesuai. Harap unggah file resmi Microsoft Excel berformat .xlsx.');
+      setParsedRows([]);
+      setFileName('');
+      e.target.value = '';
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        validateAndBuildRows(reader.result, file.name);
+    reader.onload = async () => {
+      try {
+        if (!(reader.result instanceof ArrayBuffer)) {
+          setParseError('Gagal membaca isi file Excel (.xlsx).');
+          return;
+        }
+        const XLSX = await import('xlsx');
+        const workbook = XLSX.read(new Uint8Array(reader.result), {
+          type: 'array',
+          cellDates: false
+        });
+        const firstSheetName = workbook.SheetNames[0];
+        if (!firstSheetName) {
+          setParseError('Workbook Excel (.xlsx) tidak memiliki lembar kerja (sheet).');
+          setParsedRows([]);
+          return;
+        }
+        const worksheet = workbook.Sheets[firstSheetName];
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
+          header: 1,
+          raw: true,
+          defval: ''
+        });
+        setIsSimulationLoaded(false);
+        validateAndBuildRows(matrix, file.name);
+      } catch {
+        setParseError('Gagal memproses file Excel (.xlsx). Pastikan file tidak rusak dan tidak terkunci kata sandi.');
+        setParsedRows([]);
       }
     };
     reader.onerror = () => {
-      setParseError('Gagal membaca file CSV. Pastikan file berformat teks CSV UTF-8.');
+      setParseError('Gagal membaca file Excel (.xlsx). Pastikan file berformat .xlsx yang valid.');
     };
-    reader.readAsText(file, 'utf-8');
+    reader.readAsArrayBuffer(file);
     e.target.value = '';
   };
 
-  const handleDownloadTemplate = () => {
-    const headers = [
-      'ID Bantuan',
-      'Nama Penerima',
-      'PIC Asesmen Bantuan',
-      'Status Asesmen',
-      'Alamat',
-      'Kabupaten / Kota',
-      'No. HP',
-      'Kategori Lembaga',
-      'Kategori Bantuan (EPML)',
-      'Bentuk Bantuan',
-      'Jenis Barang',
-      'Detail Bantuan',
-      'QTY',
-      'Satuan',
-      'Harga Satuan (Rp)',
-      'Nominal Total Bantuan (Rp)',
-      'Status Penyaluran (Tahap)',
-      'Status Kondisi Fisik',
-      'Tanggal Penyaluran',
-      'Vendor Penyedia',
-      'Triwulan',
-      'Tahun'
-    ];
+  const handleDownloadTemplate = async () => {
+    const ExcelJSModule = await import('exceljs');
+    const ExcelJS = (ExcelJSModule.default ?? ExcelJSModule) as typeof import('exceljs');
 
-    const sampleRows = [
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'EPML Connectivity - KPw Bank Indonesia Provinsi Jawa Timur';
+    workbook.created = new Date();
+
+    const navyHeaderFill = {
+      type: 'pattern' as const,
+      pattern: 'solid' as const,
+      fgColor: { argb: 'FF0B2A6B' }
+    };
+    const navyHeaderFont = {
+      name: 'Calibri',
+      size: 11,
+      bold: true,
+      color: { argb: 'FFFFFFFF' }
+    };
+    const navyHeaderBorder = {
+      top: { style: 'thin' as const, color: { argb: 'FF0B2A6B' } },
+      bottom: { style: 'medium' as const, color: { argb: 'FF071E4D' } },
+      left: { style: 'thin' as const, color: { argb: 'FF1E3A8A' } },
+      right: { style: 'thin' as const, color: { argb: 'FF1E3A8A' } }
+    };
+    const dataCellBorder = {
+      top: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+      left: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } }
+    };
+    const zebraFill = {
+      type: 'pattern' as const,
+      pattern: 'solid' as const,
+      fgColor: { argb: 'FFF8FAFC' }
+    };
+
+    const sampleRows: (string | number)[][] = [
       [
-        'EPML-JTM-2025-801',
+        2024,
         'Koperasi Tani Makmur Sejahtera',
         'Dimas Wicaksono, S.E.',
         'Disetujui',
@@ -542,19 +719,19 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         'Barang',
         'Mesin',
         'Mesin Pengering Padi Kapasitas 2 Ton & Alat Ukur Kadar Air',
-        '2',
+        2,
         'Paket',
-        '42500000',
-        '85000000',
+        42500000,
+        85000000,
         'Barang Diterima',
         'Baik & Lengkap',
-        '2025-05-12',
+        '2024-08-14',
         'CV Agro Teknik Mandiri',
-        'Q2',
-        '2025'
+        'Q3',
+        2024
       ],
       [
-        'EPML-JTM-2025-802',
+        2025,
         'Ponpes Al-Hikmah Literasi Digital',
         'Dimas Wicaksono, S.E.',
         'Disetujui',
@@ -566,19 +743,19 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         'Barang',
         'Personal Computer / Laptop',
         'Perangkat Komputer All-in-One Core i7 untuk Laboratorium Vokasi Santri',
-        '10',
+        10,
         'Unit',
-        '11500000',
-        '115000000',
+        11500000,
+        115000000,
         'Pengiriman',
         'Belum Diterima / Tahap Asesmen',
         '2025-06-01',
         'PT Nusantara Teknologi Edukasi',
         'Q2',
-        '2025'
+        2025
       ],
       [
-        'EPML-JTM-2025-803',
+        2026,
         'Komunitas Bank Sampah Hijau Lestari',
         'Dra. Endang Sri Astuti, Ak.',
         'Asesmen',
@@ -590,31 +767,134 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
         'Barang',
         'Mesin',
         'Mesin Pencacah Plastik Organik & Timbangan Digital',
-        '3',
+        3,
         'Unit',
-        '18000000',
-        '54000000',
+        18000000,
+        54000000,
         'Pengadaan',
         'Belum Diterima / Tahap Asesmen',
-        '2025-07-15',
+        '2026-07-15',
         'CV Karya Logam Jatim',
         'Q3',
-        '2025'
+        2026
       ]
     ];
 
-    const csvString =
-      '\uFEFF' +
-      [
-        headers.join(';'),
-        ...sampleRows.map(r => r.map(cell => `"${cell.replace(/"/g, '""')}"`).join(';'))
-      ].join('\r\n');
+    const dataSheet = workbook.addWorksheet('Data Bantuan', {
+      views: [{ state: 'frozen', ySplit: 1 }]
+    });
+    const dataColWidths = [24, 32, 24, 22, 34, 22, 16, 24, 24, 14, 26, 44, 10, 12, 18, 24, 28, 28, 18, 28, 10, 10];
+    dataSheet.columns = EXCEL_TEMPLATE_HEADERS.map((header, idx) => ({
+      header,
+      width: dataColWidths[idx] ?? 20
+    }));
 
-    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+    const headerRow = dataSheet.getRow(1);
+    headerRow.height = 30;
+    headerRow.eachCell(cell => {
+      cell.fill = navyHeaderFill;
+      cell.font = navyHeaderFont;
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = navyHeaderBorder;
+    });
+
+    const centerColIndices = new Set([1, 10, 13, 14, 19, 21, 22]);
+    const numericColIndices = new Set([13, 15, 16]);
+    const rightColIndices = new Set([15, 16]);
+
+    sampleRows.forEach((rowData, rowIdx) => {
+      const row = dataSheet.addRow(rowData);
+      row.height = 24;
+      const isEvenRow = rowIdx % 2 === 1;
+      row.eachCell((cell, colNumber) => {
+        cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF0F172A' } };
+        cell.border = dataCellBorder;
+        if (isEvenRow) {
+          cell.fill = zebraFill;
+        }
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: rightColIndices.has(colNumber)
+            ? 'right'
+            : centerColIndices.has(colNumber)
+              ? 'center'
+              : 'left',
+          wrapText: true
+        };
+        if (numericColIndices.has(colNumber)) {
+          cell.numFmt = '#,##0';
+        }
+      });
+    });
+
+    dataSheet.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: EXCEL_TEMPLATE_HEADERS.length }
+    };
+
+    const guideRows: string[][] = [
+      [
+        'ID Bantuan (Isi Tahun)',
+        'Cukup isi 4 digit tahun penerima (contoh: 2024, 2025, 2026) atau kosongkan',
+        'Saat diunggah, sistem otomatis membuat ID unik EPML-JTM-TAHUN-NNN sesuai tahun penerima tanpa bentrok dengan ID yang sudah ada. Untuk pembaruan data lama (Upsert), isi ID lengkap.'
+      ],
+      ['Status Asesmen', VALID_STATUS_ASESMEN.join(' | '), 'Wajib diisi sesuai daftar'],
+      ['Status Penyaluran (Tahap)', VALID_STATUS_TAHAP.join(' | '), 'Wajib diisi sesuai daftar'],
+      ['Status Kondisi Fisik', VALID_STATUS_KONDISI_FISIK.join(' | '), 'Wajib diisi sesuai daftar'],
+      ['Kategori Lembaga', VALID_KATEGORI_LEMBAGA.join(' | '), 'Wajib diisi sesuai daftar'],
+      ['Kategori Bantuan (EPML)', VALID_KATEGORI_BANTUAN.join(' | '), 'Wajib diisi sesuai daftar'],
+      ['Bentuk Bantuan', VALID_BENTUK_BANTUAN.join(' | '), 'Barang atau Jasa'],
+      ['Jenis Barang', VALID_JENIS_BARANG.join(' | '), 'Digunakan jika Bentuk Bantuan = Barang'],
+      ['Triwulan', VALID_TRIWULAN.join(' | '), 'Q1 / Q2 / Q3 / Q4'],
+      ['Tanggal Penyaluran', 'YYYY-MM-DD atau format Tanggal Excel', 'Contoh: 2025-05-12'],
+      ['QTY / Harga / Nominal', 'Angka numerik positif (> 0)', 'Tanpa teks tambahan']
+    ];
+
+    const guideSheet = workbook.addWorksheet('Panduan Kode Resmi', {
+      views: [{ state: 'frozen', ySplit: 1 }]
+    });
+    guideSheet.columns = [
+      { header: 'Kolom / Kode', width: 28 },
+      { header: 'Nilai Resmi yang Diizinkan', width: 85 },
+      { header: 'Keterangan', width: 38 }
+    ];
+
+    const guideHeaderRow = guideSheet.getRow(1);
+    guideHeaderRow.height = 28;
+    guideHeaderRow.eachCell(cell => {
+      cell.fill = navyHeaderFill;
+      cell.font = navyHeaderFont;
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = navyHeaderBorder;
+    });
+
+    guideRows.forEach((rowData, rowIdx) => {
+      const row = guideSheet.addRow(rowData);
+      row.height = 24;
+      const isEvenRow = rowIdx % 2 === 1;
+      row.eachCell((cell, colNumber) => {
+        cell.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: colNumber === 1,
+          color: { argb: 'FF0F172A' }
+        };
+        cell.border = dataCellBorder;
+        if (isEvenRow) {
+          cell.fill = zebraFill;
+        }
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+      });
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'Template_Impor_Bantuan_EPML_BI_Jatim.csv';
+    link.download = 'Template_Impor_Bantuan_EPML_BI_Jatim.xlsx';
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -622,14 +902,84 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
   };
 
   const handleLoadSampleWithErrorsForTest = () => {
-    const sampleCsv = [
-      'ID Bantuan;Nama Penerima;PIC Asesmen Bantuan;Status Asesmen;Alamat;Kabupaten / Kota;No. HP;Kategori Lembaga;Kategori Bantuan (EPML);Bentuk Bantuan;Jenis Barang;Detail Bantuan;QTY;Satuan;Harga Satuan (Rp);Nominal Total Bantuan (Rp);Status Penyaluran (Tahap);Status Kondisi Fisik;Tanggal Penyaluran;Vendor Penyedia;Triwulan;Tahun',
-      '"EPML-JTM-2025-901";"UMKM Batik Tulis Madura Berkah";"Dimas Wicaksono, S.E.";"Disetujui";"Jl. Trunojoyo No. 12, Pamekasan";"Kabupaten Pamekasan";"081299887711";"UMKM / Koperasi";"Pemberdayaan Masyarakat";"Barang";"Peralatan Lainnya";"Kompor Batik Listrik & Etalase Galeri UMKM";"15";"Paket";"4500000";"67500000";"Barang Diterima";"Baik & Lengkap";"2025-05-20";"CV Kriya Nusantara";"Q2";"2025"',
-      '"EPML-JTM-2025-902";"SMK Negeri Maritim Lamongan";"Dimas Wicaksono, S.E.";"Disetujui";"Jl. Kusuma Bangsa No. 10, Lamongan";"Kabupaten Lamongan";"081344556677";"Sekolah / Pesantren";"Edukasi";"Barang";"Alat Pembelajaran";"Simulator Navigasi Kapal & Peralatan Bengkel Las";"4";"Set";"28000000";"112000000";"Pengiriman";"Belum Diterima / Tahap Asesmen";"2025-06-10";"PT Global Edukasi Mandiri";"Q2";"2025"',
-      '"EPML-JTM-2025-903";"";"Dimas Wicaksono, S.E.";"STATUS_SALAH";"Jl. Raya Kenjeran";"Kota Tidak Terdaftar";"08120000";"Kategori Salah";"Pilar Salah";"Barang";"Mesin";"";"0";"Unit";"0";"0";"TAHAP_TIDAK_VALID";"KONDISI_SALAH";"2025-06-15";"CV Vendor";"Q9";"2025"'
-    ].join('\n');
+    const sampleMatrix: (string | number)[][] = [
+      EXCEL_TEMPLATE_HEADERS,
+      [
+        2024,
+        'UMKM Batik Tulis Madura Berkah',
+        'Dimas Wicaksono, S.E.',
+        'Disetujui',
+        'Jl. Trunojoyo No. 12, Pamekasan',
+        'Kabupaten Pamekasan',
+        '081299887711',
+        'UMKM / Koperasi',
+        'Pemberdayaan Masyarakat',
+        'Barang',
+        'Peralatan Lainnya',
+        'Kompor Batik Listrik & Etalase Galeri UMKM',
+        15,
+        'Paket',
+        4500000,
+        67500000,
+        'Barang Diterima',
+        'Baik & Lengkap',
+        '2024-05-20',
+        'CV Kriya Nusantara',
+        'Q2',
+        2024
+      ],
+      [
+        2025,
+        'SMK Negeri Maritim Lamongan',
+        'Dimas Wicaksono, S.E.',
+        'Disetujui',
+        'Jl. Kusuma Bangsa No. 10, Lamongan',
+        'Kabupaten Lamongan',
+        '081344556677',
+        'Sekolah / Pesantren',
+        'Edukasi',
+        'Barang',
+        'Alat Pembelajaran',
+        'Simulator Navigasi Kapal & Peralatan Bengkel Las',
+        4,
+        'Set',
+        28000000,
+        112000000,
+        'Pengiriman',
+        'Belum Diterima / Tahap Asesmen',
+        '2025-06-10',
+        'PT Global Edukasi Mandiri',
+        'Q2',
+        2025
+      ],
+      [
+        2026,
+        '',
+        'Dimas Wicaksono, S.E.',
+        'STATUS_SALAH',
+        'Jl. Raya Kenjeran',
+        'Kota Tidak Terdaftar',
+        '08120000',
+        'Kategori Salah',
+        'Pilar Salah',
+        'Barang',
+        'Mesin',
+        '',
+        0,
+        'Unit',
+        0,
+        0,
+        'TAHAP_TIDAK_VALID',
+        'KONDISI_SALAH',
+        '2026-06-15',
+        'CV Vendor',
+        'Q9',
+        2026
+      ]
+    ];
 
-    validateAndBuildRows(sampleCsv, 'Simulasi_Data_CSV_EPML.csv');
+    setIsSimulationLoaded(true);
+    validateAndBuildRows(sampleMatrix, 'Simulasi_Data_Excel_EPML.xlsx');
   };
 
   const validRows = useMemo(() => parsedRows.filter(r => r.isValid), [parsedRows]);
@@ -652,11 +1002,37 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
   }, [validRows, duplicateMode]);
 
   const handleConfirmImport = async () => {
-    if (actionableValidItems.length === 0) return;
+    const actionableRows = validRows.filter(
+      r => !(duplicateMode === 'skip' && r.isDuplicateInDb)
+    );
+    if (actionableRows.length === 0) return;
     setIsImporting(true);
     try {
+      // Re-verify auto-generated IDs against the latest live list so concurrent additions never collide
+      const liveUsedIds = buildExistingIdSet([
+        ...existingBantuanList.map(b => b.id),
+        ...StorageService.getBantuanList().map(b => b.id)
+      ]);
+      for (const row of actionableRows) {
+        if (row.idSource === 'explicit') {
+          liveUsedIds.add(row.item.id.toLowerCase());
+        }
+      }
+      const resolvedItems: BantuanItem[] = actionableRows.map(row => {
+        if (row.idSource === 'explicit') {
+          return row.item;
+        }
+        const previewKey = row.item.id.toLowerCase();
+        if (!liveUsedIds.has(previewKey)) {
+          liveUsedIds.add(previewKey);
+          return row.item;
+        }
+        const freshId = allocateUniqueSequentialIdForYear(row.item.tahun, liveUsedIds);
+        return { ...row.item, id: freshId };
+      });
+
       const result = await StorageService.bulkImportBantuan(
-        actionableValidItems,
+        resolvedItems,
         duplicateMode,
         actorName
       );
@@ -689,7 +1065,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
 
       const skippedPart =
         result.skippedCount > 0 ? `, ${result.skippedCount} duplikat dilewati` : '';
-      let summary = `Impor CSV selesai: ${result.createdCount} data baru ditambahkan, ${result.updatedCount} diperbarui${skippedPart}.`;
+      let summary = `Impor Excel (.xlsx) selesai: ${result.createdCount} data baru ditambahkan, ${result.updatedCount} diperbarui${skippedPart}.`;
 
       if (isSupabaseConfigured() && result.importedItems.length > 0) {
         if (failedSyncCount > 0) {
@@ -702,8 +1078,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
       }
 
       onImportComplete(summary, failedSyncCount > 0);
-      setParsedRows([]);
-      setFileName('');
+      handleClearPreview();
       onClose();
     } finally {
       setIsImporting(false);
@@ -723,7 +1098,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-bold leading-tight truncate">
-                Impor Massal Data Bantuan EPML via CSV
+                Impor Massal Data Bantuan EPML via Excel (.xlsx)
               </h2>
               <p className="text-xs text-slate-300 truncate">
                 Validasi otomatis kolom wajib, kode status asesmen, tahap penyaluran, kondisi fisik & wilayah Jawa Timur
@@ -742,7 +1117,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseModal}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
@@ -762,10 +1137,16 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                 </div>
                 <div>
                   <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    {fileName ? `File Terpilih: ${fileName}` : 'Pilih atau Unggah File CSV Rekapitulasi Bantuan'}
+                    {fileName ? `File Terpilih: ${fileName}` : 'Pilih atau Unggah File Excel (.xlsx) Rekapitulasi Bantuan'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Mendukung pemisah titik koma (<code className="font-mono">;</code>) maupun koma (<code className="font-mono">,</code>) standar Microsoft Excel.
+                    {isSimulationLoaded ? (
+                      'Mode simulasi sementara — tidak tersimpan ke riwayat/database dan otomatis terhapus saat ditutup atau dibersihkan.'
+                    ) : (
+                      <>
+                        Format resmi Microsoft Excel (<code className="font-mono">.xlsx</code>) — dilengkapi lembar Panduan Kode Resmi.
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -774,7 +1155,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".csv,text/csv"
+                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   onChange={handleFileUpload}
                   className="hidden"
                 />
@@ -784,17 +1165,13 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                   className="px-4 py-2 rounded-lg bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Pilih File CSV</span>
+                  <span>Pilih File .xlsx</span>
                 </button>
                 {parsedRows.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setParsedRows([]);
-                      setFileName('');
-                      setParseError('');
-                    }}
-                    title="Bersihkan tabel pratinjau"
+                    onClick={handleClearPreview}
+                    title={isSimulationLoaded ? 'Bersihkan simulasi uji data contoh' : 'Bersihkan tabel pratinjau'}
                     className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -805,11 +1182,11 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
 
             {/* Template & Duplicate Strategy Controls */}
             <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                   Format Template & Simulasi
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleLoadSampleWithErrorsForTest}
@@ -817,13 +1194,23 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                   >
                     Uji Data Contoh
                   </button>
+                  {(isSimulationLoaded || parsedRows.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={handleClearPreview}
+                      className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{isSimulationLoaded ? 'Bersihkan Uji Data' : 'Bersihkan Data'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDownloadTemplate}
                     className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Unduh Template CSV</span>
+                    <span>Unduh Template .xlsx</span>
                   </button>
                 </div>
               </div>
@@ -909,7 +1296,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
               {/* Summary Metrics Bar */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Total Baris CSV</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Total Baris Excel</span>
                   <span className="text-lg font-extrabold text-slate-900 dark:text-slate-100 font-mono tabular-nums">
                     {parsedRows.length} Baris
                   </span>
@@ -1080,15 +1467,29 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                                 ))}
                               </ul>
                             ) : row.warnings.length > 0 ? (
-                              <ul className="space-y-1 text-[11px] text-amber-700 dark:text-amber-300">
-                                {row.warnings.map((w, i) => (
-                                  <li key={i}>{w}</li>
-                                ))}
-                              </ul>
+                              <div className="space-y-1 text-[11px]">
+                                {row.autoIdNote && (
+                                  <div className="text-blue-800 dark:text-blue-300 font-semibold">
+                                    {row.autoIdNote}
+                                  </div>
+                                )}
+                                <ul className="space-y-1 text-amber-700 dark:text-amber-300">
+                                  {row.warnings.map((w, i) => (
+                                    <li key={i}>{w}</li>
+                                  ))}
+                                </ul>
+                              </div>
                             ) : (
-                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-                                Seluruh kolom wajib & kode status sesuai standar.
-                              </span>
+                              <div className="space-y-1 text-[11px]">
+                                {row.autoIdNote && (
+                                  <div className="text-blue-800 dark:text-blue-300 font-semibold">
+                                    {row.autoIdNote}
+                                  </div>
+                                )}
+                                <span className="text-emerald-700 dark:text-emerald-400 font-medium block">
+                                  Seluruh kolom wajib & kode status sesuai standar.
+                                </span>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -1099,15 +1500,15 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
               </div>
             </div>
           ) : (
-            /* Empty State before uploading CSV */
+            /* Empty State before uploading Excel (.xlsx) */
             <div className="py-10 px-6 text-center bg-slate-50/60 dark:bg-slate-800/30 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-3">
               <FileSpreadsheet className="w-10 h-10 text-slate-400 mx-auto" />
               <div className="max-w-lg mx-auto space-y-1">
                 <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                  Belum Ada File CSV yang Diunggah
+                  Belum Ada File Excel (.xlsx) yang Diunggah
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Unduh <strong>Template CSV</strong> resmi terlebih dahulu, isi data penerima bantuan sesuai kode status EPML, lalu klik <strong>Pilih File CSV</strong> untuk memeriksa hasil validasi baris demi baris sebelum disimpan ke sistem.
+                  Unduh <strong>Template .xlsx</strong> resmi terlebih dahulu, isi data penerima bantuan sesuai kode status EPML, lalu klik <strong>Pilih File .xlsx</strong> untuk memeriksa hasil validasi baris demi baris sebelum disimpan ke sistem.
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-1">
@@ -1117,7 +1518,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                   className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Unduh Template CSV</span>
+                  <span>Unduh Template .xlsx</span>
                 </button>
                 <button
                   type="button"
@@ -1125,7 +1526,7 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                   className="px-3.5 py-2 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 hover:bg-blue-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Muat Simulasi Validasi CSV</span>
+                  <span>Muat Simulasi Validasi .xlsx</span>
                 </button>
               </div>
             </div>
@@ -1144,14 +1545,14 @@ export const BulkImportBantuanModal: React.FC<BulkImportBantuanModalProps> = ({
                 baris valid (Otomatis membuat QR Code & mencatat Audit Log).
               </span>
             ) : (
-              <span>Pilih file CSV untuk memulai pemeriksaan validasi data.</span>
+              <span>Pilih file Excel (.xlsx) untuk memulai pemeriksaan validasi data.</span>
             )}
           </div>
 
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCloseModal}
               className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors cursor-pointer"
             >
               Batal

@@ -4,7 +4,6 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { StorageService } from '../../services/storageService';
 import { BantuanItem } from '../../types';
 import { WILAYAH_KERJA_KPW_JATIM } from '../../data/initialData';
 import { QrStickerDesignCard, PrintQrStickerModal } from './PrintQrStickerModal';
@@ -65,6 +64,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   const [previewMode, setPreviewMode] = useState<'OFFICIAL_PDF' | 'QR_STICKER_BATCH'>('OFFICIAL_PDF');
   const [isPrintStickerModalOpen, setIsPrintStickerModalOpen] = useState(false);
   const [isPrintingPdf, setIsPrintingPdf] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
   const [reportSeqNumber] = useState(() => Math.floor(1000 + Math.random() * 9000));
 
   useEffect(() => {
@@ -103,16 +103,629 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
   });
   const reportDocNumber = `REK-EPML/JTM/${new Date().getFullYear()}/${reportSeqNumber}`;
 
-  const handleDownloadExcel = () => {
-    const csvData = StorageService.exportToCSV(filteredList);
-    const blob = new Blob([csvData], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Laporan_Rekapitulasi_EPML_BI_Jatim_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleDownloadExcel = async () => {
+    if (isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      const ExcelJSModule = await import('exceljs');
+      const ExcelJS = (ExcelJSModule.default ?? ExcelJSModule) as typeof import('exceljs');
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'EPML Connectivity - KPw Bank Indonesia Provinsi Jawa Timur';
+      workbook.created = new Date();
+      workbook.calcProperties.fullCalcOnLoad = true;
+
+      const navyFill = {
+        type: 'pattern' as const,
+        pattern: 'solid' as const,
+        fgColor: { argb: 'FF0B2A6B' }
+      };
+      const whiteBoldFont = {
+        name: 'Calibri',
+        size: 11,
+        bold: true,
+        color: { argb: 'FFFFFFFF' }
+      };
+      const headerBorder = {
+        top: { style: 'thin' as const, color: { argb: 'FF0B2A6B' } },
+        bottom: { style: 'medium' as const, color: { argb: 'FF071E4D' } },
+        left: { style: 'thin' as const, color: { argb: 'FF1E3A8A' } },
+        right: { style: 'thin' as const, color: { argb: 'FF1E3A8A' } }
+      };
+      const thinSlateBorder = {
+        top: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } }
+      };
+      const zebraFill = {
+        type: 'pattern' as const,
+        pattern: 'solid' as const,
+        fgColor: { argb: 'FFF8FAFC' }
+      };
+      const totalFill = {
+        type: 'pattern' as const,
+        pattern: 'solid' as const,
+        fgColor: { argb: 'FFF1F5F9' }
+      };
+      const totalBorder = {
+        top: { style: 'medium' as const, color: { argb: 'FF0B2A6B' } },
+        bottom: { style: 'double' as const, color: { argb: 'FF0B2A6B' } },
+        left: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin' as const, color: { argb: 'FFCBD5E1' } }
+      };
+
+      const getStatusAsesmenArgb = (status: string): string => {
+        if (status === 'Disetujui') return 'FF047857';
+        if (status === 'Ditolak') return 'FFB91C1C';
+        if (status === 'Menunggu Tindak Lanjut') return 'FFB45309';
+        return 'FF1E3A8A';
+      };
+
+      const getKondisiArgb = (kondisi: string): string =>
+        kondisi === 'Baik & Lengkap' ? 'FF047857' : 'FFB45309';
+
+      const totalQtySum = filteredList.reduce((acc, item) => acc + (Number(item.qty) || 0), 0);
+
+      // =========================================================================
+      // SHEET 1: Data Rekapitulasi (Structured table with bold white-on-navy header)
+      // =========================================================================
+      const sheet1 = workbook.addWorksheet('Data Rekapitulasi', {
+        views: [{ state: 'frozen', ySplit: 1 }]
+      });
+
+      const sheet1Headers = [
+        'No',
+        'ID Bantuan',
+        'Nama Penerima',
+        'PIC Asesmen Bantuan',
+        'Kategori Bantuan (BI Driven / Eksternal)',
+        'Status Asesmen',
+        'Alamat',
+        'Kabupaten / Kota',
+        'No. HP',
+        'Kategori Lembaga',
+        'Pilar Bantuan (EPML)',
+        'Bentuk Bantuan',
+        'Jenis Barang / Deskripsi Jasa',
+        'QTY',
+        'Satuan',
+        'Harga Satuan (Rp)',
+        'Nominal Total Bantuan (Rp)',
+        'Status Penyaluran (Tahap)',
+        'Status Kondisi Fisik',
+        'Tanggal Penyaluran',
+        'Tanggal Jadwal Monitoring',
+        'Vendor Penyedia',
+        'Triwulan',
+        'Tahun'
+      ];
+      const sheet1Widths = [
+        6, 20, 32, 24, 24, 22, 34, 22, 16, 24, 24, 14, 34, 10, 12, 20, 24, 26, 26, 18, 22, 26, 10, 10
+      ];
+
+      sheet1.columns = sheet1Headers.map((header, idx) => ({
+        header,
+        width: sheet1Widths[idx] ?? 20
+      }));
+
+      const s1HeaderRow = sheet1.getRow(1);
+      s1HeaderRow.height = 32;
+      s1HeaderRow.eachCell(cell => {
+        cell.fill = navyFill;
+        cell.font = whiteBoldFont;
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        cell.border = headerBorder;
+      });
+
+      const s1CenterCols = new Set([1, 2, 5, 6, 12, 14, 15, 19, 20, 21, 23, 24]);
+      const s1CurrencyCols = new Set([16, 17]);
+
+      filteredList.forEach((item, index) => {
+        const jenisOrDesc =
+          item.bentukBantuan === 'Barang'
+            ? item.daftarJenisBarang && item.daftarJenisBarang.length > 0
+              ? item.daftarJenisBarang.join(', ')
+              : item.jenisBarang || 'Barang'
+            : item.detailBantuan;
+
+        const row = sheet1.addRow([
+          index + 1,
+          item.id,
+          item.namaPenerima,
+          item.picAsesmen,
+          item.kategoriInisiatif || 'BI Driven',
+          item.statusAsesmen || 'Asesmen',
+          item.alamat,
+          item.kabupatenKota,
+          item.noHp,
+          item.kategoriLembaga,
+          item.kategoriBantuan,
+          item.bentukBantuan,
+          jenisOrDesc,
+          Number(item.qty) || 0,
+          item.satuan,
+          Number(item.hargaSatuan) || 0,
+          Number(item.nominalBantuan) || 0,
+          item.statusTahap,
+          item.statusKondisiFisik,
+          item.tanggalPenyaluran,
+          item.tanggalJadwalMonitoring || '-',
+          item.vendorPenyedia || '-',
+          item.triwulan,
+          Number(item.tahun) || new Date().getFullYear()
+        ]);
+        row.height = 24;
+        const isEven = index % 2 === 1;
+        row.eachCell((cell, colNumber) => {
+          cell.border = thinSlateBorder;
+          if (isEven) cell.fill = zebraFill;
+          cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF0F172A' } };
+          if (colNumber === 6) {
+            cell.font = {
+              name: 'Calibri',
+              size: 10.5,
+              bold: true,
+              color: { argb: getStatusAsesmenArgb(item.statusAsesmen || 'Asesmen') }
+            };
+          } else if (colNumber === 19) {
+            cell.font = {
+              name: 'Calibri',
+              size: 10.5,
+              bold: true,
+              color: { argb: getKondisiArgb(item.statusKondisiFisik) }
+            };
+          } else if (colNumber === 17) {
+            cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
+          }
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: s1CurrencyCols.has(colNumber)
+              ? 'right'
+              : s1CenterCols.has(colNumber)
+                ? 'center'
+                : 'left',
+            wrapText: true
+          };
+          if (colNumber === 14) {
+            cell.numFmt = '#,##0';
+          } else if (s1CurrencyCols.has(colNumber)) {
+            cell.numFmt = '"Rp" #,##0';
+          } else if (colNumber === 24) {
+            cell.numFmt = '0';
+          }
+        });
+      });
+
+      const s1LastDataRow = filteredList.length + 1;
+      const s1TotalRowIdx = s1LastDataRow + 1;
+      sheet1.mergeCells(s1TotalRowIdx, 1, s1TotalRowIdx, 13);
+      const s1TotalRow = sheet1.getRow(s1TotalRowIdx);
+      s1TotalRow.height = 26;
+      const s1TotalLabel = sheet1.getCell(s1TotalRowIdx, 1);
+      s1TotalLabel.value = 'TOTAL AKUMULASI BANTUAN:';
+      s1TotalLabel.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      const s1QtyTotalCell = sheet1.getCell(s1TotalRowIdx, 14);
+      s1QtyTotalCell.value =
+        filteredList.length > 0
+          ? { formula: `SUM(N2:N${s1LastDataRow})`, result: totalQtySum }
+          : 0;
+      s1QtyTotalCell.numFmt = '#,##0';
+      s1QtyTotalCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      const s1NominalTotalCell = sheet1.getCell(s1TotalRowIdx, 17);
+      s1NominalTotalCell.value =
+        filteredList.length > 0
+          ? { formula: `SUM(Q2:Q${s1LastDataRow})`, result: totalNominal }
+          : 0;
+      s1NominalTotalCell.numFmt = '"Rp" #,##0';
+      s1NominalTotalCell.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      sheet1.mergeCells(s1TotalRowIdx, 18, s1TotalRowIdx, 24);
+      for (let col = 1; col <= 24; col++) {
+        const c = sheet1.getCell(s1TotalRowIdx, col);
+        c.fill = totalFill;
+        c.border = totalBorder;
+        c.font = {
+          name: 'Calibri',
+          size: 11,
+          bold: true,
+          color: { argb: col === 17 ? 'FF172554' : 'FF0F172A' }
+        };
+      }
+
+      sheet1.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: 1, column: sheet1Headers.length }
+      };
+
+      // =========================================================================
+      // SHEET 2: Format Laporan PDF (Mirrors A4 Official BI Report + =SUM formulas)
+      // =========================================================================
+      const sheet2 = workbook.addWorksheet('Format Laporan PDF', {
+        views: [{ showGridLines: false }],
+        pageSetup: {
+          paperSize: 9, // A4
+          orientation: 'portrait',
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+          margins: {
+            left: 0.35,
+            right: 0.35,
+            top: 0.4,
+            bottom: 0.4,
+            header: 0.2,
+            footer: 0.2
+          }
+        }
+      });
+
+      sheet2.columns = [
+        { width: 6 },  // A: No
+        { width: 34 }, // B: Nama Penerima & Alamat
+        { width: 18 }, // C: Wilayah
+        { width: 20 }, // D: Pilar EPML
+        { width: 34 }, // E: Detail Bantuan
+        { width: 12 }, // F: QTY
+        { width: 20 }, // G: Nominal (Rp)
+        { width: 18 }, // H: Status Asesmen
+        { width: 21 }  // I: Kondisi Fisik
+      ];
+
+      // Letterhead (Kop Surat Bank Indonesia)
+      sheet2.getRow(1).height = 24;
+      sheet2.getRow(2).height = 18;
+      sheet2.mergeCells('B1:I1');
+      sheet2.mergeCells('B2:I2');
+
+      const kopTitle = sheet2.getCell('B1');
+      kopTitle.value = 'Kantor Perwakilan Bank Indonesia Provinsi Jawa Timur';
+      kopTitle.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF172554' } };
+      kopTitle.alignment = { vertical: 'bottom', horizontal: 'left' };
+
+      const kopSub = sheet2.getCell('B2');
+      kopSub.value = 'Program Edukasi, Pemberdayaan Masyarakat, dan Lingkungan (EPML)  •  EPML Connectivity';
+      kopSub.font = { name: 'Calibri', size: 9.5, color: { argb: 'FF475569' } };
+      kopSub.alignment = { vertical: 'top', horizontal: 'left' };
+
+      for (let col = 1; col <= 9; col++) {
+        sheet2.getCell(2, col).border = {
+          bottom: { style: 'medium', color: { argb: 'FF0F172A' } }
+        };
+      }
+
+      // Safely embed BI logo in Kop Surat if reachable
+      try {
+        const logoUrl = new URL('/assets/aistudio/Logo_BI_Bulat_27bc9deb.png', window.location.origin).href;
+        const logoResp = await fetch(logoUrl);
+        if (logoResp.ok) {
+          const logoBuffer = await logoResp.arrayBuffer();
+          const imageId = workbook.addImage({
+            buffer: logoBuffer,
+            extension: 'png'
+          });
+          sheet2.addImage(imageId, {
+            tl: { col: 0.1, row: 0.08 },
+            ext: { width: 46, height: 46 }
+          });
+        }
+      } catch {
+        // Non-blocking: continue export cleanly even if logo fetch is unavailable
+      }
+
+      sheet2.getRow(3).height = 10;
+
+      // Document Title Block
+      sheet2.mergeCells('A4:I4');
+      sheet2.getRow(4).height = 22;
+      const docTitleCell = sheet2.getCell('A4');
+      docTitleCell.value = 'LAPORAN REKAPITULASI PENYALURAN BANTUAN EPML';
+      docTitleCell.font = {
+        name: 'Calibri',
+        size: 13,
+        bold: true,
+        underline: true,
+        color: { argb: 'FF0F172A' }
+      };
+      docTitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      sheet2.mergeCells('A5:I5');
+      sheet2.getRow(5).height = 16;
+      const docSubtitleCell = sheet2.getCell('A5');
+      docSubtitleCell.value = 'Program Edukasi, Pemberdayaan Masyarakat, dan Lingkungan Provinsi Jawa Timur';
+      docSubtitleCell.font = { name: 'Calibri', size: 10, color: { argb: 'FF475569' } };
+      docSubtitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      sheet2.mergeCells('A6:I6');
+      sheet2.getRow(6).height = 15;
+      const docMetaCell = sheet2.getCell('A6');
+      docMetaCell.value = `Nomor: ${reportDocNumber}  •  Tanggal Cetak: ${formattedPrintDate}`;
+      docMetaCell.font = { name: 'Consolas', size: 9, color: { argb: 'FF64748B' } };
+      docMetaCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      sheet2.getRow(7).height = 10;
+
+      // Reserve row indices for the table so KPI strip can point live =SUM(...) directly at table rows
+      const pdfHeaderRowIdx = 11;
+      const pdfDataStartRow = pdfHeaderRowIdx + 1;
+      const pdfDataEndRow =
+        filteredList.length > 0 ? pdfDataStartRow + filteredList.length - 1 : pdfDataStartRow;
+
+      // KPI Summary Strip (3 cards matching PDF)
+      sheet2.getRow(8).height = 16;
+      sheet2.getRow(9).height = 22;
+      sheet2.mergeCells('A8:C8');
+      sheet2.mergeCells('A9:C9');
+      sheet2.mergeCells('D8:F8');
+      sheet2.mergeCells('D9:F9');
+      sheet2.mergeCells('G8:I8');
+      sheet2.mergeCells('G9:I9');
+
+      const kpiFill = {
+        type: 'pattern' as const,
+        pattern: 'solid' as const,
+        fgColor: { argb: 'FFF8FAFC' }
+      };
+      const kpiConfigs = [
+        {
+          labelCell: 'A8',
+          valCell: 'A9',
+          label: 'Total Lembaga Penerima:',
+          value: `${filteredList.length} Penerima`,
+          color: 'FF0F172A'
+        },
+        {
+          labelCell: 'D8',
+          valCell: 'D9',
+          label: 'Cakupan Wilayah:',
+          value: `${uniqueWilayahCount} Kabupaten/Kota`,
+          color: 'FF0F172A'
+        },
+        {
+          labelCell: 'G8',
+          valCell: 'G9',
+          label: 'Total Anggaran Terealisasi:',
+          value:
+            filteredList.length > 0
+              ? { formula: `SUM(G${pdfDataStartRow}:G${pdfDataEndRow})`, result: totalNominal }
+              : 0,
+          color: 'FF1E3A8A',
+          numFmt: '"Rp" #,##0'
+        }
+      ];
+
+      kpiConfigs.forEach(kpi => {
+        const lc = sheet2.getCell(kpi.labelCell);
+        lc.value = kpi.label;
+        lc.font = { name: 'Calibri', size: 9, color: { argb: 'FF64748B' } };
+        lc.alignment = { vertical: 'bottom', horizontal: 'left', indent: 1 };
+
+        const vc = sheet2.getCell(kpi.valCell);
+        vc.value = kpi.value;
+        vc.font = { name: 'Calibri', size: 12, bold: true, color: { argb: kpi.color } };
+        vc.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        if (kpi.numFmt) vc.numFmt = kpi.numFmt;
+      });
+
+      for (let col = 1; col <= 9; col++) {
+        const topCell = sheet2.getCell(8, col);
+        const botCell = sheet2.getCell(9, col);
+        topCell.fill = kpiFill;
+        botCell.fill = kpiFill;
+        const isGroupStart = col === 1 || col === 4 || col === 7;
+        const isGroupEnd = col === 3 || col === 6 || col === 9;
+        topCell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: isGroupStart ? { style: 'thin', color: { argb: 'FFCBD5E1' } } : undefined,
+          right: isGroupEnd ? { style: 'thin', color: { argb: 'FFCBD5E1' } } : undefined
+        };
+        botCell.border = {
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: isGroupStart ? { style: 'thin', color: { argb: 'FFCBD5E1' } } : undefined,
+          right: isGroupEnd ? { style: 'thin', color: { argb: 'FFCBD5E1' } } : undefined
+        };
+      }
+
+      sheet2.getRow(10).height = 10;
+
+      // Exact 9-Column Table Header matching PDF (Bold white on Navy Blue)
+      const pdfHeaders = [
+        'No',
+        'Nama Penerima & Alamat',
+        'Wilayah',
+        'Pilar EPML',
+        'Detail Bantuan',
+        'QTY',
+        'Nominal (Rp)',
+        'Status Asesmen',
+        'Kondisi Fisik'
+      ];
+      const pdfHeaderRow = sheet2.getRow(pdfHeaderRowIdx);
+      pdfHeaderRow.height = 28;
+      pdfHeaders.forEach((title, idx) => {
+        const cell = pdfHeaderRow.getCell(idx + 1);
+        cell.value = title;
+        cell.fill = navyFill;
+        cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.border = headerBorder;
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal:
+            idx === 0 || idx === 5 || idx === 7 || idx === 8
+              ? 'center'
+              : idx === 6
+                ? 'right'
+                : 'left',
+          wrapText: true
+        };
+      });
+
+      // PDF-Style Data Rows
+      if (filteredList.length > 0) {
+        filteredList.forEach((item, idx) => {
+          const rowIdx = pdfDataStartRow + idx;
+          const row = sheet2.getRow(rowIdx);
+          const isEven = idx % 2 === 1;
+          const wilayahShort = item.kabupatenKota.replace('Kabupaten ', 'Kab. ');
+          const jenisLabel = item.bentukBantuan === 'Barang' ? item.jenisBarang || 'Barang' : 'Jasa';
+          const statusAsesmenLabel = item.statusAsesmen || 'Asesmen';
+          const vendorLine =
+            item.statusAsesmen === 'Disetujui' && item.vendorPenyedia
+              ? `Vendor: ${item.vendorPenyedia}`
+              : `Prognosa (${statusAsesmenLabel})`;
+
+          row.getCell(1).value = idx + 1;
+          row.getCell(1).alignment = { vertical: 'top', horizontal: 'center' };
+          row.getCell(1).font = { name: 'Calibri', size: 9.5, color: { argb: 'FF0F172A' } };
+
+          row.getCell(2).value = {
+            richText: [
+              { text: `${item.namaPenerima}\n`, font: { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } } },
+              { text: `${item.id}\n`, font: { name: 'Consolas', size: 8, color: { argb: 'FF64748B' } } },
+              { text: item.alamat || '-', font: { name: 'Calibri', size: 8.5, color: { argb: 'FF475569' } } }
+            ]
+          };
+          row.getCell(2).alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+
+          row.getCell(3).value = wilayahShort;
+          row.getCell(3).font = { name: 'Calibri', size: 9.5, color: { argb: 'FF0F172A' } };
+          row.getCell(3).alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+
+          row.getCell(4).value = item.kategoriBantuan;
+          row.getCell(4).font = { name: 'Calibri', size: 9.5, color: { argb: 'FF0F172A' } };
+          row.getCell(4).alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+
+          row.getCell(5).value = {
+            richText: [
+              { text: `${jenisLabel}\n`, font: { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } } },
+              { text: `${item.detailBantuan || '-'}\n`, font: { name: 'Calibri', size: 8.5, color: { argb: 'FF475569' } } },
+              {
+                text: vendorLine,
+                font: {
+                  name: 'Calibri',
+                  size: 8,
+                  italic: true,
+                  color: { argb: item.statusAsesmen === 'Disetujui' ? 'FF64748B' : 'FFB45309' }
+                }
+              }
+            ]
+          };
+          row.getCell(5).alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+
+          row.getCell(6).value = `${item.qty} ${item.satuan}`;
+          row.getCell(6).font = { name: 'Calibri', size: 9.5, color: { argb: 'FF0F172A' } };
+          row.getCell(6).alignment = { vertical: 'top', horizontal: 'center', wrapText: true };
+
+          row.getCell(7).value = Number(item.nominalBantuan) || 0;
+          row.getCell(7).numFmt = '"Rp" #,##0';
+          row.getCell(7).font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+          row.getCell(7).alignment = { vertical: 'top', horizontal: 'right' };
+
+          row.getCell(8).value = statusAsesmenLabel;
+          row.getCell(8).font = {
+            name: 'Calibri',
+            size: 9,
+            bold: true,
+            color: { argb: getStatusAsesmenArgb(statusAsesmenLabel) }
+          };
+          row.getCell(8).alignment = { vertical: 'top', horizontal: 'center', wrapText: true };
+
+          row.getCell(9).value = item.statusKondisiFisik;
+          row.getCell(9).font = {
+            name: 'Calibri',
+            size: 9,
+            bold: true,
+            color: { argb: getKondisiArgb(item.statusKondisiFisik) }
+          };
+          row.getCell(9).alignment = { vertical: 'top', horizontal: 'center', wrapText: true };
+
+          // Estimate wrapped line count so multi-line rich text never clips
+          const bLines =
+            Math.ceil((item.namaPenerima || '').length / 30) +
+            1 +
+            Math.ceil((item.alamat || '').length / 36);
+          const eLines =
+            Math.ceil(jenisLabel.length / 30) +
+            Math.ceil((item.detailBantuan || '').length / 36) +
+            Math.ceil(vendorLine.length / 36);
+          const estimatedLines = Math.max(3, bLines, eLines);
+          row.height = Math.min(96, Math.max(40, estimatedLines * 13 + 6));
+
+          for (let col = 1; col <= 9; col++) {
+            const c = row.getCell(col);
+            c.border = thinSlateBorder;
+            if (isEven) c.fill = zebraFill;
+          }
+        });
+      } else {
+        sheet2.mergeCells(pdfDataStartRow, 1, pdfDataStartRow, 9);
+        const emptyRow = sheet2.getRow(pdfDataStartRow);
+        emptyRow.height = 28;
+        const emptyCell = sheet2.getCell(pdfDataStartRow, 1);
+        emptyCell.value = 'Tidak ada data yang memenuhi kriteria filter.';
+        emptyCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+        emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+        for (let col = 1; col <= 9; col++) {
+          sheet2.getCell(pdfDataStartRow, col).border = thinSlateBorder;
+        }
+      }
+
+      // PDF-Style Footer Total Row using live Excel =SUM(...) formula
+      const pdfTotalRowIdx = pdfDataEndRow + 1;
+      sheet2.mergeCells(pdfTotalRowIdx, 1, pdfTotalRowIdx, 6);
+      sheet2.mergeCells(pdfTotalRowIdx, 8, pdfTotalRowIdx, 9);
+      const pdfTotalRow = sheet2.getRow(pdfTotalRowIdx);
+      pdfTotalRow.height = 26;
+
+      const pdfTotalLabel = sheet2.getCell(pdfTotalRowIdx, 1);
+      pdfTotalLabel.value = 'TOTAL AKUMULASI REALISASI BANTUAN:';
+      pdfTotalLabel.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      const pdfTotalValue = sheet2.getCell(pdfTotalRowIdx, 7);
+      pdfTotalValue.value =
+        filteredList.length > 0
+          ? { formula: `SUM(G${pdfDataStartRow}:G${pdfDataEndRow})`, result: totalNominal }
+          : 0;
+      pdfTotalValue.numFmt = '"Rp" #,##0';
+      pdfTotalValue.alignment = { vertical: 'middle', horizontal: 'right' };
+
+      for (let col = 1; col <= 9; col++) {
+        const c = sheet2.getCell(pdfTotalRowIdx, col);
+        c.fill = totalFill;
+        c.border = totalBorder;
+        c.font = {
+          name: 'Calibri',
+          size: 10.5,
+          bold: true,
+          color: { argb: col === 7 ? 'FF172554' : 'FF0F172A' }
+        };
+      }
+
+      // Filter summary footnote
+      const filterNoteRowIdx = pdfTotalRowIdx + 2;
+      sheet2.mergeCells(filterNoteRowIdx, 1, filterNoteRowIdx, 9);
+      const filterNoteCell = sheet2.getCell(filterNoteRowIdx, 1);
+      filterNoteCell.value = `Filter Laporan — Tahun: ${filterTahun === 'ALL' ? 'Semua Tahun' : filterTahun}  |  Wilayah: ${filterKab ? filterKab.replace('Kabupaten ', 'Kab. ') : 'Semua 13 Wilayah Kerja'}  |  Kategori Lembaga: ${filterKategoriLembaga === 'ALL' ? 'Semua Lembaga' : filterKategoriLembaga}  |  Triwulan: ${filterTriwulan === 'ALL' ? 'Semua' : filterTriwulan}  |  Pilar: ${filterKategori === 'ALL' ? 'Semua Pilar' : filterKategori}`;
+      filterNoteCell.font = { name: 'Calibri', size: 8.5, italic: true, color: { argb: 'FF64748B' } };
+      filterNoteCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Laporan_Rekapitulasi_EPML_BI_Jatim_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsExportingExcel(false);
+    }
   };
 
   /**
@@ -550,7 +1163,7 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
                 Pusat Pelaporan, Ekspor Audit & Batch Stiker QR EPML
               </h3>
               <p className="text-xs text-slate-500">
-                Unduh rekapitulasi Excel (.CSV), Dokumen Resmi PDF ber-Kop Bank Indonesia, atau Cetak Batch Stiker QR A4 (3×6)
+                Unduh rekapitulasi Excel (.XLSX) 2 sheet, Dokumen Resmi PDF ber-Kop Bank Indonesia, atau Cetak Batch Stiker QR A4 (3×6)
               </p>
             </div>
           </div>
@@ -713,10 +1326,11 @@ export const ExportReportModal: React.FC<ExportReportModalProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={handleDownloadExcel}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs"
+                disabled={isExportingExcel}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white font-semibold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Unduh Excel (.CSV)</span>
+                <span>{isExportingExcel ? 'Menyiapkan Excel...' : 'Unduh Excel (.XLSX)'}</span>
               </button>
 
               <button

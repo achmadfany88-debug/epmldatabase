@@ -8,6 +8,10 @@ import { WILAYAH_JAWA_TIMUR, WILAYAH_KERJA_KPW_JATIM } from '../../data/initialD
 import { StorageService } from '../../services/storageService';
 import { compressImageFile } from '../../utils/imageCompression';
 import {
+  generateUniqueFormBantuanId,
+  reyearDraftBantuanId
+} from '../../utils/bantuanIdGenerator';
+import {
   DRIVE_PHOTO_ARCHIVE_ROOT_URL,
   syncRecipientPhotosToGoogleDrive,
   getActiveBudgetYear,
@@ -130,7 +134,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
   const [formData, setFormData] = useState<Partial<BantuanItem>>(() => {
     const activeYr = getActiveBudgetYear();
     return {
-      id: `EPML-JTM-${activeYr}-${Math.floor(100 + Math.random() * 900)}`,
+      id: generateUniqueFormBantuanId(
+        activeYr,
+        StorageService.getBantuanList().map(b => b.id)
+      ),
       namaPenerima: '',
       picAsesmen: actorName || 'Dimas Wicaksono, S.E.',
       kategoriInisiatif: 'BI Driven',
@@ -474,7 +481,10 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
       setTanggalSurveiInput('');
       setTanggalPenyaluranInput('');
       setFormData({
-        id: `EPML-JTM-${activeYr}-${Math.floor(100 + Math.random() * 900)}`,
+        id: generateUniqueFormBantuanId(
+          activeYr,
+          StorageService.getBantuanList().map(b => b.id)
+        ),
         namaPenerima: '',
         picAsesmen: actorName || 'Dimas Wicaksono, S.E.',
         kategoriInisiatif: 'BI Driven',
@@ -1414,7 +1424,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
             setActiveBudgetYear(nextYr);
             const updatedId =
               !initialItem && formData.id
-                ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${nextYr}-`)
+                ? reyearDraftBantuanId(
+                    formData.id,
+                    nextYr,
+                    StorageService.getBantuanList().map(b => b.id)
+                  )
                 : formData.id;
             setFormData(prev => ({
               ...prev,
@@ -1439,7 +1453,11 @@ export const BantuanFormModal: React.FC<BantuanFormModalProps> = ({
           setActiveBudgetYear(selectedYr);
           const updatedId =
             !initialItem && formData.id
-              ? formData.id.replace(/EPML-JTM-\d{4}-/, `EPML-JTM-${selectedYr}-`)
+              ? reyearDraftBantuanId(
+                  formData.id,
+                  selectedYr,
+                  StorageService.getBantuanList().map(b => b.id)
+                )
               : formData.id;
           setFormData(prev => ({
             ...prev,

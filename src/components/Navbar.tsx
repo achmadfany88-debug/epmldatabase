@@ -58,37 +58,38 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 transition-colors">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
         {/* Top Bar 3-Zone Contract: Zone 1 (Wordmark) - Zone 2 (Nav Links) - Zone 3 (Action) */}
-        <div className="flex items-center justify-between gap-3 sm:gap-6 h-16">
-          {/* Zone 1: Wordmark updated to 'Master Data EPML' and 'KPw Bank Indonesia Provinsi Jawa Timur' */}
+        <div className="flex items-center justify-between gap-2 xl:gap-4 h-16 min-w-0">
+          {/* Zone 1: Wordmark */}
           <button 
             onClick={() => onNavigateSection('hero')}
             className="flex items-center gap-2.5 text-left shrink-0 group focus:outline-none cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-slate-200/80 dark:ring-slate-700 group-hover:scale-105 transition-transform">
+            <div className="w-9 h-9 rounded-full overflow-hidden bg-white flex items-center justify-center shrink-0 shadow-2xs ring-1 ring-slate-200/80 dark:ring-slate-700 group-hover:scale-105 transition-transform">
               <img
                 src="/assets/aistudio/Logo_BI_Bulat_27bc9deb.png"
                 alt="Logo Bank Indonesia"
                 className="w-full h-full object-cover rounded-full scale-[1.22]"
               />
             </div>
-            <div>
-              <span className="text-sm sm:text-base font-extrabold text-blue-950 dark:text-blue-100 tracking-tight whitespace-nowrap block leading-none">
+            <div className="min-w-0">
+              <span className="text-sm font-extrabold text-blue-950 dark:text-blue-100 tracking-tight whitespace-nowrap block leading-none">
                 MASTER DATA EPML
               </span>
-              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap block mt-0.5 tracking-wide uppercase">
-                KPw Bank Indonesia Provinsi Jawa Timur
+              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap block mt-0.5 uppercase">
+                <span className="hidden 2xl:inline">KPw Bank Indonesia Provinsi Jawa Timur</span>
+                <span className="2xl:hidden">KPw BI Prov. Jawa Timur</span>
               </span>
             </div>
           </button>
 
           {/* Zone 2: Concise & Proportional Navigation Links */}
           {currentView !== 'admin' && (
-            <nav className="hidden lg:flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+            <nav className="hidden xl:flex items-center justify-center gap-0.5 2xl:gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300 min-w-0 flex-1">
               <button
                 onClick={onNavigateToTracking}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                   currentView === 'tracking'
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
@@ -101,44 +102,47 @@ export const Navbar: React.FC<NavbarProps> = ({
               {onNavigateToKalender && (
                 <button
                   onClick={onNavigateToKalender}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                     currentView === 'kalender_monitoring'
                       ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
                   }`}
                 >
                   <Calendar className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400 shrink-0" />
-                  <span>Kalender Survei & Monitoring</span>
+                  <span className="hidden 2xl:inline">Kalender & Monitoring</span>
+                  <span className="2xl:hidden">Kalender Survei</span>
                 </button>
               )}
 
               <button
                 onClick={onNavigateToScanQr}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                   currentView === 'scan_qr'
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
                 }`}
               >
                 <QrCode className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400 shrink-0" />
-                <span>Scan QR Bantuan</span>
+                <span className="hidden 2xl:inline">Scan QR Bantuan</span>
+                <span className="2xl:hidden">Scan QR</span>
               </button>
 
               <button
                 onClick={() => onNavigateSection('map')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                   currentView === 'home' && activeSection === 'map'
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
                 }`}
               >
                 <MapPin className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400 shrink-0" />
-                <span>Peta 3D Jatim</span>
+                <span className="hidden 2xl:inline">Peta 3D Jatim</span>
+                <span className="2xl:hidden">Peta 3D</span>
               </button>
 
               <button
                 onClick={() => onNavigateSection('about')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                   currentView === 'home' && activeSection === 'about'
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
@@ -150,20 +154,21 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               <button
                 onClick={() => onNavigateSection('artikel')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                   currentView === 'home' && activeSection === 'artikel'
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-900 dark:text-blue-300 font-bold border border-blue-200/70 dark:border-blue-800/70 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-blue-900 dark:hover:text-blue-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
                 }`}
               >
                 <Newspaper className="w-3.5 h-3.5 text-blue-800 dark:text-blue-400 shrink-0" />
-                <span>Artikel & Berita</span>
+                <span className="hidden 2xl:inline">Artikel & Berita</span>
+                <span className="2xl:hidden">Artikel</span>
               </button>
             </nav>
           )}
 
           {/* Zone 3: Primary Action & Utilities */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Dark Mode Switcher */}
             <button
               onClick={onToggleDarkMode}
@@ -213,20 +218,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                   onClick={onOpenLogin}
                   className="px-3 sm:px-3.5 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-800 dark:bg-blue-800 dark:hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Akses Masuk Admin</span>
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden 2xl:inline">Akses Masuk Admin</span>
+                  <span className="hidden sm:inline 2xl:hidden">Masuk Admin</span>
                   <span className="sm:hidden">Masuk</span>
                 </button>
               )
             )}
 
-            {/* Mobile / Tablet Hamburger Menu Button (screens < lg) */}
+            {/* Mobile / Tablet Hamburger Menu Button (screens < xl) */}
             {currentView !== 'admin' && (
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(prev => !prev)}
                 aria-label={isMobileMenuOpen ? 'Tutup Menu' : 'Buka Menu'}
-                className="lg:hidden p-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                className="xl:hidden p-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
               >
                 {isMobileMenuOpen ? (
                   <X className="w-5 h-5 text-blue-900 dark:text-blue-400" />
@@ -238,9 +244,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Mobile / Smartphone Horizontal Quick-Nav Strip (< lg) */}
+        {/* Mobile / Tablet Horizontal Quick-Nav Strip (< xl) */}
         {currentView !== 'admin' && (
-          <div className="lg:hidden border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 -mx-4 sm:-mx-6 px-4 sm:px-6">
+          <div className="xl:hidden border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8">
             <div className="flex items-center gap-2 overflow-x-auto py-2.5 no-scrollbar scroll-smooth">
               <button
                 onClick={onNavigateToTracking}
@@ -319,9 +325,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         )}
 
-        {/* Collapsible Navigation Menu Drawer for Phone & Tablet (< lg) */}
+        {/* Collapsible Navigation Menu Drawer for Phone & Tablet (< xl) */}
         {isMobileMenuOpen && currentView !== 'admin' && (
-          <div className="lg:hidden py-3 border-t border-slate-200 dark:border-slate-800 space-y-1 animate-in slide-in-from-top-2 duration-150">
+          <div className="xl:hidden py-3 border-t border-slate-200 dark:border-slate-800 space-y-1 animate-in slide-in-from-top-2 duration-150">
             <button
               onClick={() => {
                 onNavigateToTracking();

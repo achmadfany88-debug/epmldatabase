@@ -1072,7 +1072,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-16">
       {/* Top Banner */}
       <div className="bg-[#002B66] text-white border-b border-blue-900">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <button
@@ -1114,7 +1114,7 @@ export const ScanQrSubPage: React.FC<ScanQrSubPageProps> = ({
       </div>
 
       {/* Main Content Grid */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 mt-6">
         {saveSuccessMessage && (
           <div className="mb-6 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-2.5">

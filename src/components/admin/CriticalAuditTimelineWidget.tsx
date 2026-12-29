@@ -183,8 +183,8 @@ function classifyAuditLog(log: SystemAuditLog): EnrichedAuditEvent {
       actionLabel = 'Penambahan Penerima Baru';
       shortLabel = 'Tambah Penerima';
     } else if (aksi === 'BULK_IMPORT_BANTUAN_CSV' || aksi.includes('IMPORT')) {
-      actionLabel = 'Impor Massal CSV Penerima';
-      shortLabel = 'Impor CSV Massal';
+      actionLabel = 'Impor Massal Excel (.xlsx) Penerima';
+      shortLabel = 'Impor Excel (.xlsx)';
     } else {
       actionLabel = 'Pembaruan Data Penerima';
       shortLabel = 'Update Penerima';

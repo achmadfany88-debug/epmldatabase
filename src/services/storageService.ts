@@ -852,7 +852,7 @@ export class StorageService {
           timestamp: new Date().toLocaleString('id-ID'),
           aktor: actorName,
           aksi: 'BULK_IMPORT_UPDATE',
-          keterangan: `Pembaruan data melalui Impor CSV Massal oleh ${actorName}. Tahap: ${item.statusTahap}, Kondisi: ${item.statusKondisiFisik}`
+          keterangan: `Pembaruan data melalui Impor Excel (.xlsx) Massal oleh ${actorName}. Tahap: ${item.statusTahap}, Kondisi: ${item.statusKondisiFisik}`
         };
         item.riwayatAktivitas = [activityEntry, ...(oldItem.riwayatAktivitas || [])];
         item.createdAt = oldItem.createdAt || now;
@@ -866,7 +866,7 @@ export class StorageService {
           timestamp: new Date().toLocaleString('id-ID'),
           aktor: actorName,
           aksi: 'BULK_IMPORT_CREATE',
-          keterangan: `Entri bantuan ditambahkan melalui Impor CSV Massal oleh ${actorName}.`
+          keterangan: `Entri bantuan ditambahkan melalui Impor Excel (.xlsx) Massal oleh ${actorName}.`
         };
         item.riwayatAktivitas = [activityEntry];
         item.createdAt = new Date(baseTimeMs + createdCount).toISOString();
@@ -884,7 +884,7 @@ export class StorageService {
       role: 'Admin / Operasional',
       aksi: 'BULK_IMPORT_BANTUAN_CSV',
       target: 'Data Penerima Bantuan EPML',
-      detail: `Impor CSV Massal berhasil: ${createdCount} data baru ditambahkan, ${updatedCount} data diperbarui, ${skippedCount} dilewati.`,
+      detail: `Impor Excel (.xlsx) Massal berhasil: ${createdCount} data baru ditambahkan, ${updatedCount} data diperbarui, ${skippedCount} dilewati.`,
       status: 'SUCCESS'
     });
 
