@@ -27,7 +27,10 @@ import {
   Layers, 
   Sparkles,
   ZoomIn,
-  TrendingUp
+  TrendingUp,
+  GraduationCap,
+  Leaf,
+  Landmark
 } from 'lucide-react';
 
 interface LandingPageProps {
@@ -185,7 +188,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         id="hero" 
         onMouseEnter={() => setIsHeroHovered(true)}
         onMouseLeave={() => setIsHeroHovered(false)}
-        className="relative min-h-[460px] sm:min-h-[520px] lg:min-h-[580px] flex items-center overflow-hidden group select-none"
+        className="relative min-h-[520px] sm:min-h-[600px] lg:min-h-[660px] xl:min-h-[700px] flex items-center overflow-hidden group select-none"
       >
         {/* Dynamic Background Media Layer */}
         <div className="absolute inset-0 z-0 bg-slate-950">
@@ -242,7 +245,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {/* Hero Content */}
-        <div className="relative z-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-20 w-full">
+        <div className="relative z-10 w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-24 sm:py-28 lg:py-32">
           <div className="max-w-3xl space-y-6">
             {/* Kicker */}
             <div className="flex items-center gap-2 text-xs font-bold tracking-wider uppercase text-blue-300">
@@ -328,7 +331,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* SECTION: 5-COLUMN KPI ROW WITH ANNUAL & QUARTERLY FILTER */}
-      <section className="relative z-20 mt-8 sm:mt-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
+      <section className="relative z-20 mt-8 sm:mt-10 w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12">
         {/* KPI Period Filter Bar */}
         <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-md mb-4">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
@@ -488,7 +491,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       </section>
 
       {/* SECTION 2: MAP VISUALIZATION 3D (Interactive Clickable Regency/City & Bantuan Markers) */}
-      <section id="map" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
+      <section id="map" className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-14">
         <MapVisualization
           bantuanList={bantuanList}
           selectedKabupaten={selectedMapKab}
@@ -497,53 +500,130 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           heightClass="h-[640px]"
           initialYear={selectedYear}
           initialQuarter={selectedQuarter}
+          lockViewOnDashboard={true}
         />
       </section>
 
-      {/* SECTION 3: MAKSUD DAN TUJUAN EPML (Direct institutional reference) */}
-      <section id="about" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
-        <div className="space-y-6">
-          <div className="text-center">
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-              About EPML ?
+      {/* SECTION 3: MAKSUD DAN TUJUAN EPML (Modern Institutional Showcase) */}
+      <section
+        id="about"
+        className="relative w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-16 sm:py-20 border-t border-slate-200 dark:border-slate-800 bg-gradient-to-b from-slate-50 via-white to-slate-50/70 dark:from-slate-950 dark:via-slate-900/40 dark:to-slate-950 overflow-hidden"
+      >
+        <div className="space-y-8 sm:space-y-10">
+          {/* Section Header */}
+          <div className="text-center max-w-2xl mx-auto space-y-3">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/70 border border-blue-200/80 dark:border-blue-800/70 text-[11px] font-bold uppercase tracking-widest text-[#0b3c7c] dark:text-blue-300">
+              <Landmark className="w-3.5 h-3.5" />
+              <span>Mengenal Program Bank Indonesia</span>
+            </div>
+            <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+              About EPML
             </h2>
-          </div>
-
-          {/* Upper Primary Dark Blue Card - EXACT MATCH to reference */}
-          <div className="bg-[#0b3c7c] text-white p-6 sm:p-8 rounded-3xl shadow-md border border-blue-900/60">
-            <p className="text-sm sm:text-base font-normal leading-relaxed text-balance">
-              <strong className="font-bold">Edukasi serta Pemberdayaan Masyarakat dan Lingkungan di Bank Indonesia yang selanjutnya disebut EPML</strong> adalah program yang dilakukan melalui kegiatan edukasi, pemberdayaan masyarakat serta pemberdayaan lingkungan secara inklusif dalam rangka mendukung pelaksanaan tugas Bank Indonesia.
+            <div className="flex items-center justify-center gap-1.5 pt-0.5">
+              <span className="h-1 w-10 rounded-full bg-[#0b3c7c] dark:bg-blue-500" />
+              <span className="h-1 w-3 rounded-full bg-sky-400 dark:bg-sky-500" />
+              <span className="h-1 w-1.5 rounded-full bg-emerald-400 dark:bg-emerald-500" />
+            </div>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+              Landasan dan tiga pilar utama pelaksanaan program Edukasi serta Pemberdayaan Masyarakat dan Lingkungan
             </p>
           </div>
 
-          {/* Three Column Cards - EXACT MATCH to reference */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-            {/* Card 1: Edukasi */}
-            <div className="bg-[#e4effa] dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 p-6 sm:p-7 rounded-3xl border border-blue-200/70 dark:border-slate-800 shadow-xs flex flex-col justify-start">
-              <p className="text-sm sm:text-base leading-relaxed text-slate-900 dark:text-slate-100">
-                <strong className="font-bold text-slate-950 dark:text-white">Edukasi</strong> adalah kegiatan untuk meningkatkan kapasitas, kemampuan, dan keterampilan masyarakat guna mengembangkan potensi diri.
+          {/* Upper Primary Institutional Navy Card */}
+          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#07214d] via-[#0b3c7c] to-[#0e4a96] text-white px-7 py-8 sm:px-10 sm:py-10 lg:px-14 lg:py-11 shadow-xl shadow-blue-950/15 border border-blue-800/60">
+            {/* Subtle decorative ambient lights */}
+            <div className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-sky-400/15 blur-3xl" />
+            <div className="pointer-events-none absolute -bottom-24 -left-24 w-64 h-64 rounded-full bg-blue-300/10 blur-3xl" />
+
+            <div className="relative z-10 max-w-5xl mx-auto text-center">
+              <p className="text-base sm:text-lg lg:text-[20px] font-normal leading-relaxed lg:leading-[1.75] text-blue-50/95 text-balance">
+                <strong className="font-bold text-white">
+                  Edukasi serta Pemberdayaan Masyarakat dan Lingkungan di Bank Indonesia yang selanjutnya disebut EPML
+                </strong>{' '}
+                adalah program yang dilakukan melalui kegiatan edukasi, pemberdayaan masyarakat serta pemberdayaan lingkungan secara inklusif dalam rangka mendukung pelaksanaan tugas Bank Indonesia.
               </p>
             </div>
+          </div>
 
-            {/* Card 2: Pemberdayaan Masyarakat */}
-            <div className="bg-[#e4effa] dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 p-6 sm:p-7 rounded-3xl border border-blue-200/70 dark:border-slate-800 shadow-xs flex flex-col justify-start">
-              <p className="text-sm sm:text-base leading-relaxed text-slate-900 dark:text-slate-100">
-                <strong className="font-bold text-slate-950 dark:text-white">Pemberdayaan Masyarakat</strong> adalah kegiatan untuk mewujudkan kemandirian dan keterbukaan akses masyarakat terhadap sumber daya guna meningkatkan kualitas hidup.
-              </p>
+          {/* Three Equal-Height Modern Pillar Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 lg:gap-6 items-stretch">
+            {/* Pillar 1: Edukasi */}
+            <div className="group relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-lg hover:border-blue-300 dark:hover:border-blue-700 hover:-translate-y-0.5 transition-all duration-300 overflow-hidden flex flex-col">
+              <div className="h-1.5 w-full bg-gradient-to-r from-[#0b3c7c] via-blue-600 to-sky-500" />
+              <div className="p-6 sm:p-7 flex flex-col flex-1 gap-4">
+                <div className="flex items-center justify-between">
+                  <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/70 border border-blue-100 dark:border-blue-900/70 text-[#0b3c7c] dark:text-blue-300 flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+                    <GraduationCap className="w-6 h-6" />
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold tracking-wider text-slate-500 dark:text-slate-400 tabular-nums">
+                    PILAR 01
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-lg font-bold text-slate-950 dark:text-white tracking-tight">
+                    Edukasi
+                  </h3>
+                  <div className="h-0.5 w-10 rounded-full bg-blue-600/80 dark:bg-blue-500" />
+                </div>
+                <p className="text-sm sm:text-[15px] leading-relaxed text-slate-600 dark:text-slate-300 flex-1">
+                  <strong className="font-semibold text-slate-900 dark:text-white">Edukasi</strong> adalah kegiatan untuk meningkatkan kapasitas, kemampuan, dan keterampilan masyarakat guna mengembangkan potensi diri.
+                </p>
+              </div>
             </div>
 
-            {/* Card 3: Pemberdayaan Lingkungan */}
-            <div className="bg-[#e4effa] dark:bg-slate-900/90 text-slate-900 dark:text-slate-100 p-6 sm:p-7 rounded-3xl border border-blue-200/70 dark:border-slate-800 shadow-xs flex flex-col justify-start">
-              <p className="text-sm sm:text-base leading-relaxed text-slate-900 dark:text-slate-100">
-                <strong className="font-bold text-slate-950 dark:text-white">Pemberdayaan Lingkungan</strong> adalah kegiatan untuk melindungi dan melestarikan lingkungan hidup dalam rangka mendukung kualitas hidup masyarakat secara berkelanjutan.
-              </p>
+            {/* Pillar 2: Pemberdayaan Masyarakat */}
+            <div className="group relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-lg hover:border-cyan-300 dark:hover:border-cyan-700 hover:-translate-y-0.5 transition-all duration-300 overflow-hidden flex flex-col">
+              <div className="h-1.5 w-full bg-gradient-to-r from-sky-600 via-cyan-600 to-teal-500" />
+              <div className="p-6 sm:p-7 flex flex-col flex-1 gap-4">
+                <div className="flex items-center justify-between">
+                  <div className="w-12 h-12 rounded-2xl bg-cyan-50 dark:bg-cyan-950/70 border border-cyan-100 dark:border-cyan-900/70 text-cyan-800 dark:text-cyan-300 flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+                    <Users className="w-6 h-6" />
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold tracking-wider text-slate-500 dark:text-slate-400 tabular-nums">
+                    PILAR 02
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-lg font-bold text-slate-950 dark:text-white tracking-tight">
+                    Pemberdayaan Masyarakat
+                  </h3>
+                  <div className="h-0.5 w-10 rounded-full bg-cyan-600/80 dark:bg-cyan-500" />
+                </div>
+                <p className="text-sm sm:text-[15px] leading-relaxed text-slate-600 dark:text-slate-300 flex-1">
+                  <strong className="font-semibold text-slate-900 dark:text-white">Pemberdayaan Masyarakat</strong> adalah kegiatan untuk mewujudkan kemandirian dan keterbukaan akses masyarakat terhadap sumber daya guna meningkatkan kualitas hidup.
+                </p>
+              </div>
+            </div>
+
+            {/* Pillar 3: Pemberdayaan Lingkungan */}
+            <div className="group relative bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-lg hover:border-emerald-300 dark:hover:border-emerald-700 hover:-translate-y-0.5 transition-all duration-300 overflow-hidden flex flex-col">
+              <div className="h-1.5 w-full bg-gradient-to-r from-teal-600 via-emerald-600 to-green-500" />
+              <div className="p-6 sm:p-7 flex flex-col flex-1 gap-4">
+                <div className="flex items-center justify-between">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-100 dark:border-emerald-900/70 text-emerald-800 dark:text-emerald-300 flex items-center justify-center group-hover:scale-105 transition-transform duration-300">
+                    <Leaf className="w-6 h-6" />
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold tracking-wider text-slate-500 dark:text-slate-400 tabular-nums">
+                    PILAR 03
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-lg font-bold text-slate-950 dark:text-white tracking-tight">
+                    Pemberdayaan Lingkungan
+                  </h3>
+                  <div className="h-0.5 w-10 rounded-full bg-emerald-600/80 dark:bg-emerald-500" />
+                </div>
+                <p className="text-sm sm:text-[15px] leading-relaxed text-slate-600 dark:text-slate-300 flex-1">
+                  <strong className="font-semibold text-slate-900 dark:text-white">Pemberdayaan Lingkungan</strong> adalah kegiatan untuk melindungi dan melestarikan lingkungan hidup dalam rangka mendukung kualitas hidup masyarakat secara berkelanjutan.
+                </p>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
       {/* SECTION 4: ARTIKEL & DOKUMENTASI KEGIATAN DENGAN FITUR SLIDE (MAX 10, AUTO-LOOPING) */}
-      <section id="artikel" className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-16 border-t border-slate-200 dark:border-slate-800">
+      <section id="artikel" className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-16 border-t border-slate-200 dark:border-slate-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-800 dark:text-blue-400">

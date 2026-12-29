@@ -1721,8 +1721,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {/* Top Admin Workspace Header */}
-      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0">
-        <div className="max-w-7xl mx-auto flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 lg:gap-4">
+      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-3 shrink-0">
+        <div className="w-full flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 lg:gap-4">
           {/* Left: Institutional Identity */}
           <button
             type="button"
@@ -1852,7 +1852,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* Sync message alert banner */}
         {syncMessage && (
-          <div className="mt-2 max-w-7xl mx-auto p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 text-xs text-emerald-800 dark:text-emerald-300 rounded flex items-center gap-2 animate-in fade-in">
+          <div className="mt-2 w-full p-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 text-xs text-emerald-800 dark:text-emerald-300 rounded flex items-center gap-2 animate-in fade-in">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>{syncMessage}</span>
           </div>
@@ -1860,7 +1860,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       {/* Workspace Body: Left Sidebar Menu + Right Content Area */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 w-full flex flex-col md:flex-row gap-6 items-start">
+      <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-6 flex-1 flex flex-col md:flex-row gap-6 items-start">
         {/* Left Navigation Sidebar */}
         <aside className="w-full md:w-64 lg:w-72 shrink-0 md:sticky md:top-6">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 shadow-xs">

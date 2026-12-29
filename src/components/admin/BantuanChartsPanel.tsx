@@ -423,7 +423,7 @@ export const BantuanChartsPanel: React.FC<BantuanChartsPanelProps> = ({
           {/* ================================================================= */}
           {/* LEFT 7 COLS: GRAFIK + RINCIAN DISTRIBUSI JENIS BANTUAN */}
           {/* ================================================================= */}
-          <div className="lg:col-span-7 flex flex-col justify-between bg-slate-50/50 dark:bg-slate-800/30 rounded-xl p-4 border border-slate-200/80 dark:border-slate-800">
+          <div className="lg:col-span-7 min-w-0 flex flex-col justify-between bg-slate-50/50 dark:bg-slate-800/30 rounded-xl p-4 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
             <div className="flex-1 flex flex-col">
               {/* Header & Single-Line Sub-Toolbar */}
               <div className="space-y-2.5 mb-3 pb-3 border-b border-slate-200/70 dark:border-slate-800">
@@ -437,9 +437,9 @@ export const BantuanChartsPanel: React.FC<BantuanChartsPanelProps> = ({
                   </p>
                 </div>
 
-                {/* Single-Row Controls (No Wrapping on Desktop) */}
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
-                  <div className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                {/* Responsive Controls (Wrap safely without overlapping sibling column) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 max-w-full">
                     <button
                       type="button"
                       onClick={() => setJenisDimension('PILAR')}

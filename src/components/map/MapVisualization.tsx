@@ -65,6 +65,11 @@ export interface MapVisualizationProps {
   currentUserRole?: UserRole;
   currentUserAllowedMenus?: string[];
   currentUserName?: string;
+  /**
+   * When true, strictly locks the map zoom & pan to the admin-saved viewport
+   * and hides all zoom/pan controls (used on the public/front dashboard).
+   */
+  lockViewOnDashboard?: boolean;
 }
 
 export interface Point2D {
@@ -119,6 +124,10 @@ export interface CustomBaseMapConfig {
   offsetY: number;
   opacity: number;
   fitMode: 'meet' | 'slice' | 'none';
+  lockedZoom?: number;
+  lockedPanX?: number;
+  lockedPanY?: number;
+  isZoomLocked?: boolean;
 }
 
 const DEFAULT_BASE_MAP_URL = '/assets/aistudio/629950e7-208d-4bbb-84d7-4ea6c8023086_e6a6e581.jpg';
@@ -134,7 +143,11 @@ const DEFAULT_BASEMAP_CONFIG: CustomBaseMapConfig = {
   offsetX: 0,
   offsetY: 0,
   opacity: 1,
-  fitMode: 'meet'
+  fitMode: 'meet',
+  lockedZoom: 1.0,
+  lockedPanX: 0,
+  lockedPanY: 0,
+  isZoomLocked: true
 };
 
 /**
@@ -824,7 +837,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
   enableAdminTools = false,
   currentUserRole,
   currentUserAllowedMenus,
-  currentUserName
+  currentUserName,
+  lockViewOnDashboard = false
 }) => {
   // Allow Super Admin or non-read-only roles granted 'MAP' menu access in Supabase
   const canEditMap = Boolean(
@@ -836,6 +850,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
           Array.isArray(currentUserAllowedMenus) &&
           currentUserAllowedMenus.includes('MAP')))
   );
+  const isFrontDashboardLocked = Boolean(lockViewOnDashboard || !canEditMap);
   const actorName = currentUserName || 'Super Admin';
 
   // 1. Load custom regions & custom base map from localStorage first for instant render,
@@ -1054,14 +1069,62 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     isEditingRef.current = activeEditorOpen || activeMapUploadOpen;
   }, [activeEditorOpen, activeMapUploadOpen]);
 
-  // Zoom & Pan Interactive State
-  const [zoom, setZoom] = useState<number>(1.0);
-  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  // Zoom & Pan Interactive State (initialized from saved Admin lock settings)
+  const [isZoomLocked, setIsZoomLocked] = useState<boolean>(
+    () => baseMapConfig.isZoomLocked !== false
+  );
+  const [isSavingZoomLock, setIsSavingZoomLock] = useState<boolean>(false);
+  const isZoomUnlockedByAdminRef = useRef<boolean>(false);
+
+  const [zoom, setZoom] = useState<number>(() => {
+    const saved = Number(baseMapConfig.lockedZoom);
+    return Number.isFinite(saved) && saved >= 1.0 && saved <= 4.0 ? saved : 1.0;
+  });
+  const [pan, setPan] = useState<{ x: number; y: number }>(() => ({
+    x: Number.isFinite(Number(baseMapConfig.lockedPanX)) ? Number(baseMapConfig.lockedPanX) : 0,
+    y: Number.isFinite(Number(baseMapConfig.lockedPanY)) ? Number(baseMapConfig.lockedPanY) : 0
+  }));
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const mapGroupRef = useRef<SVGGElement>(null);
+
+  // Sync live viewport whenever saved lock config updates (unless Admin is actively adjusting zoom)
+  useEffect(() => {
+    const savedZoom = Number(baseMapConfig.lockedZoom);
+    const nextZoom = Number.isFinite(savedZoom) && savedZoom >= 1.0 && savedZoom <= 4.0 ? savedZoom : 1.0;
+    const nextPanX = Number.isFinite(Number(baseMapConfig.lockedPanX)) ? Number(baseMapConfig.lockedPanX) : 0;
+    const nextPanY = Number.isFinite(Number(baseMapConfig.lockedPanY)) ? Number(baseMapConfig.lockedPanY) : 0;
+    const nextLocked = baseMapConfig.isZoomLocked !== false;
+
+    if (isFrontDashboardLocked || !isZoomUnlockedByAdminRef.current) {
+      setZoom(nextZoom);
+      setPan({ x: nextPanX, y: nextPanY });
+      setIsZoomLocked(nextLocked);
+    }
+  }, [
+    baseMapConfig.lockedZoom,
+    baseMapConfig.lockedPanX,
+    baseMapConfig.lockedPanY,
+    baseMapConfig.isZoomLocked,
+    isFrontDashboardLocked
+  ]);
+
+  // Effective lock & viewport coordinates (front dashboard is ALWAYS strictly locked to saved config)
+  const isViewportLocked = isFrontDashboardLocked || isZoomLocked;
+  const effectiveZoom = isFrontDashboardLocked
+    ? (() => {
+        const saved = Number(baseMapConfig.lockedZoom);
+        return Number.isFinite(saved) && saved >= 1.0 && saved <= 4.0 ? saved : 1.0;
+      })()
+    : zoom;
+  const effectivePan = isFrontDashboardLocked
+    ? {
+        x: Number.isFinite(Number(baseMapConfig.lockedPanX)) ? Number(baseMapConfig.lockedPanX) : 0,
+        y: Number.isFinite(Number(baseMapConfig.lockedPanY)) ? Number(baseMapConfig.lockedPanY) : 0
+      }
+    : pan;
 
   const triggerNotice = useCallback((msg: string) => {
     setEditorNotice(msg);
@@ -1094,26 +1157,29 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       );
 
       let baseMapError: string | undefined;
-      if (
-        latestBaseMap.imageUrl !== DEFAULT_BASE_MAP_URL ||
-        latestBaseMap.scale !== 1 ||
-        latestBaseMap.offsetX !== 0 ||
-        latestBaseMap.offsetY !== 0 ||
-        latestBaseMap.opacity !== 1
-      ) {
-        const baseRes = await mapRepository.saveCustomBaseMap(
-          latestBaseMap,
-          actorName,
-          currentUserRole,
-          currentUserAllowedMenus
-        );
-        if (!baseRes.success) {
-          baseMapError = baseRes.error;
-        } else if (baseRes.data?.baseMap) {
-          setBaseMapConfig(prev => ({ ...prev, ...baseRes.data!.baseMap }));
-        }
+      const baseMapWithZoomLock: CustomBaseMapConfig = {
+        ...latestBaseMap,
+        lockedZoom: zoom,
+        lockedPanX: pan.x,
+        lockedPanY: pan.y,
+        isZoomLocked: true
+      };
+      baseMapRef.current = baseMapWithZoomLock;
+      setBaseMapConfig(baseMapWithZoomLock);
+      const baseRes = await mapRepository.saveCustomBaseMap(
+        baseMapWithZoomLock,
+        actorName,
+        currentUserRole,
+        currentUserAllowedMenus
+      );
+      if (!baseRes.success) {
+        baseMapError = baseRes.error;
+      } else if (baseRes.data?.baseMap) {
+        setBaseMapConfig(prev => ({ ...prev, ...baseRes.data!.baseMap }));
       }
 
+      isZoomUnlockedByAdminRef.current = false;
+      setIsZoomLocked(true);
       setIsMapLocked(true);
       setIsEditorOpen(false);
       setIsMapUploadOpen(false);
@@ -1127,8 +1193,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
         });
         triggerNotice(
           regionRes.source === 'supabase'
-            ? 'Batas wilayah & layout peta berhasil disimpan ke Supabase dan DIKUNCI.'
-            : 'Batas wilayah peta disimpan lokal & dikunci.'
+            ? `Batas wilayah & ukuran zoom peta (${Math.round(zoom * 100)}%) berhasil disimpan ke Supabase dan DIKUNCI.`
+            : `Batas wilayah & ukuran zoom peta (${Math.round(zoom * 100)}%) disimpan lokal & dikunci.`
         );
       } else {
         triggerNotice(
@@ -1138,7 +1204,90 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     } finally {
       setIsSavingMapToDb(false);
     }
-  }, [canEditMap, actorName, currentUserRole, currentUserAllowedMenus, broadcastMapSync, triggerNotice]);
+  }, [canEditMap, actorName, currentUserRole, currentUserAllowedMenus, broadcastMapSync, triggerNotice, zoom, pan.x, pan.y]);
+
+  // Admin-only: Toggle Lock / Unlock Zoom In-Out & immediately persist locked viewport to front dashboard
+  const handleToggleLockZoom = useCallback(async () => {
+    if (!canEditMap) return;
+
+    if (isZoomLocked) {
+      isZoomUnlockedByAdminRef.current = true;
+      setIsZoomLocked(false);
+      triggerNotice(
+        'Kunci zoom dibuka. Sesuaikan perbesaran & posisi peta, lalu klik "Kunci Zoom Peta" untuk mengunci tampilan halaman depan.'
+      );
+      return;
+    }
+
+    setIsSavingZoomLock(true);
+    try {
+      if (baseMapSyncTimerRef.current) {
+        clearTimeout(baseMapSyncTimerRef.current);
+        baseMapSyncTimerRef.current = null;
+      }
+      const nextZoom = Math.min(4.0, Math.max(1.0, Number(zoom.toFixed(2))));
+      const nextPanX = nextZoom === 1.0 ? 0 : Math.round(pan.x);
+      const nextPanY = nextZoom === 1.0 ? 0 : Math.round(pan.y);
+
+      const nextBaseMap: CustomBaseMapConfig = {
+        ...baseMapRef.current,
+        lockedZoom: nextZoom,
+        lockedPanX: nextPanX,
+        lockedPanY: nextPanY,
+        isZoomLocked: true
+      };
+
+      setZoom(nextZoom);
+      setPan({ x: nextPanX, y: nextPanY });
+      setBaseMapConfig(nextBaseMap);
+      baseMapRef.current = nextBaseMap;
+      isZoomUnlockedByAdminRef.current = false;
+      setIsZoomLocked(true);
+
+      try {
+        localStorage.setItem(STORAGE_KEY_CUSTOM_BASEMAP, JSON.stringify(nextBaseMap));
+      } catch {
+        // ignore storage quota errors
+      }
+
+      const res = await mapRepository.saveCustomBaseMap(
+        nextBaseMap,
+        actorName,
+        currentUserRole,
+        currentUserAllowedMenus
+      );
+
+      broadcastMapSync();
+      void SupabaseService.broadcastGlobalSync('map');
+
+      if (res.success && res.data?.baseMap) {
+        setBaseMapConfig(prev => ({ ...prev, ...res.data!.baseMap }));
+        setMapLockMeta({ updatedBy: actorName, updatedAt: res.data.updatedAt });
+        triggerNotice(
+          res.source === 'supabase'
+            ? `Ukuran zoom peta (${Math.round(nextZoom * 100)}%) berhasil dikunci & diterapkan ke halaman depan dashboard.`
+            : `Ukuran zoom peta (${Math.round(nextZoom * 100)}%) berhasil dikunci & tersimpan.`
+        );
+      } else {
+        triggerNotice(
+          res.error || `Ukuran zoom (${Math.round(nextZoom * 100)}%) dikunci lokal; cek koneksi Supabase.`
+        );
+      }
+    } finally {
+      setIsSavingZoomLock(false);
+    }
+  }, [
+    canEditMap,
+    isZoomLocked,
+    zoom,
+    pan.x,
+    pan.y,
+    actorName,
+    currentUserRole,
+    currentUserAllowedMenus,
+    broadcastMapSync,
+    triggerNotice
+  ]);
 
   // Handle uploading a new map image file (Super Admin only; auto-compressed & persisted to Supabase Storage + map_custom_regions)
   const handleMapFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1490,29 +1639,32 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     triggerNotice('Seluruh garis wilayah & warna peta dikembalikan ke pengaturan awal di Supabase.');
   };
 
-  // Zoom Controls
+  // Zoom Controls (strictly disabled when locked or on front dashboard)
   const handleZoomIn = useCallback(() => {
-    setZoom(prev => Math.min(4.0, Number((prev + 0.3).toFixed(1))));
-  }, []);
+    if (isViewportLocked) return;
+    setZoom(prev => Math.min(4.0, Number((prev + 0.1).toFixed(1))));
+  }, [isViewportLocked]);
 
   const handleZoomOut = useCallback(() => {
+    if (isViewportLocked) return;
     setZoom(prev => {
-      const next = Math.max(1.0, Number((prev - 0.3).toFixed(1)));
+      const next = Math.max(1.0, Number((prev - 0.1).toFixed(1)));
       if (next === 1.0) setPan({ x: 0, y: 0 });
       return next;
     });
-  }, []);
+  }, [isViewportLocked]);
 
   const handleResetZoom = useCallback(() => {
+    if (isViewportLocked) return;
     setZoom(1.0);
     setPan({ x: 0, y: 0 });
-  }, []);
+  }, [isViewportLocked]);
 
-  // Wheel Zoom (smooth and clamped)
+  // Wheel Zoom (smooth and clamped; completely bypassed when locked so page scrolls naturally)
   const handleWheel = (e: React.WheelEvent) => {
-    if (showGoogleMaps) return;
+    if (showGoogleMaps || isViewportLocked) return;
     e.preventDefault();
-    const zoomDelta = e.deltaY < 0 ? 0.2 : -0.2;
+    const zoomDelta = e.deltaY < 0 ? 0.1 : -0.1;
     setZoom(prev => {
       const next = Math.min(4.0, Math.max(1.0, Number((prev + zoomDelta).toFixed(1))));
       if (next === 1.0) setPan({ x: 0, y: 0 });
@@ -1528,7 +1680,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
     if (activeEditorOpen && penSubMode === 'DRAW_NEW' && e.button === 0) {
       return;
     }
-    if (zoom > 1.0) {
+    if (!isViewportLocked && zoom > 1.0) {
       setIsDragging(true);
       setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
     }
@@ -1578,8 +1730,8 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       }
     }
 
-    // 2. Standard Map Panning when zoomed
-    if (isDragging && zoom > 1.0) {
+    // 2. Standard Map Panning when zoomed & unlocked
+    if (!isViewportLocked && isDragging && zoom > 1.0) {
       const maxPan = (zoom - 1) * 350;
       const newX = Math.max(-maxPan, Math.min(maxPan, e.clientX - dragStart.x));
       const newY = Math.max(-maxPan, Math.min(maxPan, e.clientY - dragStart.y));
@@ -1921,6 +2073,36 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                       : activeEditorOpen
                       ? 'Simpan & Kunci Peta'
                       : 'Buka Kunci & Edit Wilayah'}
+                  </span>
+                </button>
+
+                {/* 3. LOCK / UNLOCK ZOOM IN-OUT UNTUK HALAMAN DEPAN DASHBOARD */}
+                <button
+                  type="button"
+                  disabled={isSavingZoomLock}
+                  onClick={() => void handleToggleLockZoom()}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border ${
+                    isZoomLocked
+                      ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100 shadow-2xs'
+                      : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 shadow-sm ring-2 ring-emerald-500/25'
+                  }`}
+                  title={
+                    isZoomLocked
+                      ? 'Ukuran zoom peta halaman depan sedang dikunci. Klik untuk membuka kunci dan mengatur ulang zoom/posisi peta.'
+                      : 'Klik untuk mengunci ukuran zoom & posisi peta saat ini agar tampil tetap di halaman depan dashboard.'
+                  }
+                >
+                  {isZoomLocked ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-700" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 text-emerald-100" />
+                  )}
+                  <span>
+                    {isSavingZoomLock
+                      ? 'Mengunci Zoom...'
+                      : isZoomLocked
+                      ? `Zoom Terkunci (${Math.round(effectiveZoom * 100)}%)`
+                      : `Kunci Zoom Peta (${Math.round(effectiveZoom * 100)}%)`}
                   </span>
                 </button>
               </>
@@ -2869,7 +3051,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
         className={`relative ${heightClass} w-full overflow-hidden select-none ${
           activeEditorOpen && penSubMode === 'DRAW_NEW'
             ? 'cursor-crosshair'
-            : zoom > 1.0
+            : !isViewportLocked && effectiveZoom > 1.0
             ? isDragging
               ? 'cursor-grabbing'
               : 'cursor-grab'
@@ -2886,40 +3068,74 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
       >
         {!showGoogleMaps ? (
           <div className="relative w-full h-full flex items-center justify-center p-2 sm:p-4">
-            {/* FLOATING ZOOM & PAN CONTROLS */}
-            <div className="absolute top-5 right-5 z-20 flex flex-col items-center bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/90 shadow-lg p-1.5 gap-1">
-              <button
-                onClick={handleZoomIn}
-                disabled={zoom >= 4.0}
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                title="Perbesar Peta (Zoom In)"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-
-              <div className="px-2 py-0.5 text-[10px] font-extrabold text-blue-900 tabular-nums">
-                {Math.round(zoom * 100)}%
-              </div>
-
-              <button
-                onClick={handleZoomOut}
-                disabled={zoom <= 1.0}
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                title="Perkecil Peta (Zoom Out)"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-
-              {zoom > 1.0 && (
+            {/* FLOATING ZOOM & PAN CONTROLS (Hidden completely on Front Dashboard; Admin-only with Lock Toggle) */}
+            {!isFrontDashboardLocked && (
+              <div className="absolute top-5 right-5 z-20 flex flex-col items-center bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/90 shadow-lg p-1.5 gap-1">
                 <button
-                  onClick={handleResetZoom}
-                  className="w-8 h-8 rounded-xl flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors border-t border-slate-100 cursor-pointer"
-                  title="Reset Ukuran Peta (100%)"
+                  onClick={handleZoomIn}
+                  disabled={isViewportLocked || zoom >= 4.0}
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  title={isViewportLocked ? 'Zoom terkunci — buka kunci terlebih dahulu' : 'Perbesar Peta (Zoom In)'}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <ZoomIn className="w-4 h-4" />
                 </button>
-              )}
-            </div>
+
+                <div className="px-2 py-0.5 text-[10px] font-extrabold text-blue-900 tabular-nums">
+                  {Math.round(effectiveZoom * 100)}%
+                </div>
+
+                <button
+                  onClick={handleZoomOut}
+                  disabled={isViewportLocked || zoom <= 1.0}
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  title={isViewportLocked ? 'Zoom terkunci — buka kunci terlebih dahulu' : 'Perkecil Peta (Zoom Out)'}
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+
+                {!isViewportLocked && zoom > 1.0 && (
+                  <button
+                    onClick={handleResetZoom}
+                    className="w-8 h-8 rounded-xl flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors border-t border-slate-100 cursor-pointer"
+                    title="Reset Ukuran Peta (100%)"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {canEditMap && (
+                  <button
+                    type="button"
+                    disabled={isSavingZoomLock}
+                    onClick={() => void handleToggleLockZoom()}
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center border-t border-slate-100 transition-colors cursor-pointer ${
+                      isZoomLocked
+                        ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                    title={
+                      isZoomLocked
+                        ? 'Zoom Terkunci — Klik untuk membuka kunci zoom & atur ulang ukuran peta'
+                        : 'Klik untuk mengunci ukuran zoom & posisi peta ini ke halaman depan'
+                    }
+                  >
+                    {isZoomLocked ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : (
+                      <Unlock className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Admin notice toast when toggling Lock Zoom outside studio panels */}
+            {editorNotice && !activeMapUploadOpen && !activeEditorOpen && canEditMap && (
+              <div className="absolute top-5 left-5 z-20 bg-slate-900/95 backdrop-blur-md text-white text-[11px] font-semibold px-3.5 py-2 rounded-2xl shadow-lg border border-slate-700 flex items-center gap-2 max-w-md animate-in fade-in">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{editorNotice}</span>
+              </div>
+            )}
 
             {/* DRAG / PAN OR PEN TOOL INSTRUCTION HINT */}
             {activeEditorOpen ? (
@@ -2939,10 +3155,12 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
                 )}
               </div>
             ) : (
-              zoom > 1.0 && (
+              !isViewportLocked &&
+              !editorNotice &&
+              effectiveZoom > 1.0 && (
                 <div className="absolute top-5 left-5 z-20 bg-slate-900/80 backdrop-blur-md text-white text-[11px] font-semibold px-3 py-1.5 rounded-full shadow-md flex items-center gap-1.5 pointer-events-none animate-in fade-in">
                   <Move className="w-3.5 h-3.5 text-orange-400" />
-                  <span>Geser peta untuk menjelajahi wilayah</span>
+                  <span>Geser peta untuk mengatur posisi sebelum mengunci zoom</span>
                 </div>
               )
             )}
@@ -2983,7 +3201,7 @@ export const MapVisualization: React.FC<MapVisualizationProps> = ({
               {/* ZOOM & PAN SCALABLE GROUP CONTAINER */}
               <g
                 ref={mapGroupRef}
-                transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}
+                transform={`translate(${effectivePan.x}, ${effectivePan.y}) scale(${effectiveZoom})`}
                 style={{
                   transformOrigin: '500px 500px',
                   transition:

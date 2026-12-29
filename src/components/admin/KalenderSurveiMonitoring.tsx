@@ -582,7 +582,7 @@ export const KalenderSurveiMonitoring: React.FC<KalenderSurveiMonitoringProps> =
           : 'space-y-4'
       }
     >
-      <div className={mode === 'full_page' ? 'max-w-7xl mx-auto space-y-5' : 'space-y-4'}>
+      <div className={mode === 'full_page' ? 'w-full space-y-5' : 'space-y-4'}>
         {/* Full Page Top Navigation Header */}
         {mode === 'full_page' && (
           <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">

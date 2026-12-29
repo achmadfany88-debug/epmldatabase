@@ -291,7 +291,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Clean Single-Row Top Workspace Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 h-16 flex items-center justify-between gap-4">
           {/* Left: Back + Brand & Workspace Title */}
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -371,7 +371,7 @@ export const PencatatanFullPage: React.FC<PencatatanFullPageProps> = ({
       </header>
 
       {/* Main Full-Page Workspace Body */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 py-5 space-y-5">
         {/* SECTION A: SEARCH, ACTIONS & MULTI-FILTER TOOLBAR */}
         <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
           {/* Row 1: Search & Action Buttons */}
